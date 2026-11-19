@@ -56,6 +56,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="tender_alert", description="上海保险招标提醒")
     p.add_argument("--dry-run", action="store_true", help="只生成邮件预览，不发送，也不改动数据库")
     p.add_argument("--sources", nargs="+", help="只跑指定来源，空格或逗号分隔，如 zfcg_sh ccgp")
+    p.add_argument("--quiet-empty", action="store_true", help="本次既无新命中公告也无来源异常告警时，不发空报告邮件（仍写日志与存档）")
     p.add_argument("--days", type=int, help="临时覆盖 config.toml 里的 lookback_days")
     p.add_argument("--test-mail", action="store_true", help="发一封测试邮件，检查邮箱配置")
     p.add_argument("--export-json", action="store_true", help=f"把历史筛中结果导出成 JSON（{HISTORY_JSON.relative_to(ROOT)}），不抓取")
@@ -156,6 +157,13 @@ def run(args: argparse.Namespace) -> int:
     today = date.today()
     since = today - timedelta(days=cfg.lookback_days)
     store = Store(DB_PATH, scratch=args.dry_run)
+    try:
+        return _run_with_store(args, cfg, mail, keys, today, since, store)
+    finally:
+        store.db.close()
+
+
+def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today: date, since: date, store: Store) -> int:
     source_names: dict[str, str] = {}
 
     report: list[dict] = []  # 每个来源本次的运行情况，附在邮件末尾
@@ -236,7 +244,10 @@ def run(args: argparse.Namespace) -> int:
         if f["source"].partition(":")[0] in keys
     ]
     if not rows:
-        log.info("没有新的上海保险类公告")  # 照样发一封运行报告（用户 2026-11-02 要求每次都发）
+        log.info("没有新的上海保险类公告")
+        if not failing and getattr(args, "quiet_empty", False):
+            log.info("已启用 --quiet-empty，无新公告且无异常告警，跳过发信")
+            return 0
 
     # 邮件里显示来源名称，包括这次没跑但之前存下来的来源（含 orgs:xxx / edu:xxx 子单位）
     for key in {r["source"] for r in rows} | {f["source"] for f in failing}:

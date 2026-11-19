@@ -233,7 +233,7 @@ class CcgpArchiveTest(unittest.TestCase):
         session = type("S", (), {"interval": 0, "headers": {}})()
         with mock.patch.object(ccgp, "_get", side_effect=fake_get), mock.patch.object(ccgp.time, "sleep"):
             ccgp.fetch(session, CFG, date(2026, 11, 1))
-        self.assertEqual(searches, [("保险", "0"), ("", "1")])
+        self.assertEqual(searches, [("保险", "1"), ("", "1")])
 
 if __name__ == "__main__":
     unittest.main()

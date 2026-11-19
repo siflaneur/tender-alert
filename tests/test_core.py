@@ -451,5 +451,73 @@ class RuntimeGuardTest(unittest.TestCase):
             self.assertIn(latest, remaining)
 
 
+class QuietEmptyTest(unittest.TestCase):
+    def _run_with(self, notices=(), fail_times=0, quiet_empty=True):
+        from argparse import Namespace
+        from dataclasses import replace
+        import tender_alert.__main__ as m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            cfg = replace(CFG, sources=["ccgp"], failure_threshold=2)
+            mail = MailSettings("smtp.example.com", 465, "u@example.com", "pw", ["to@example.com"])
+            args = Namespace(
+                dry_run=False, sources=["ccgp"], quiet_empty=quiet_empty,
+                days=None, test_mail=False, export_json=False, export_archive=False,
+                record=False, verbose=False,
+            )
+
+            class FakeMod:
+                NAME = "中国政府采购网"
+                REGION_SCOPED = True
+                STATEFUL = False
+
+                @staticmethod
+                def fetch(session, c, since):
+                    if fail_times:
+                        raise RuntimeError("boom")
+                    return list(notices)
+
+            if fail_times > 1:
+                st = Store(db_path)
+                for _ in range(fail_times - 1):
+                    st.record_failure("ccgp", "boom")
+                st.db.close()
+
+            with (
+                mock.patch.object(m, "DB_PATH", db_path),
+                mock.patch.object(m, "load_config", return_value=cfg),
+                mock.patch.object(m, "load_mail_settings", return_value=mail),
+                mock.patch.object(m, "wait_for_network", return_value=True),
+                mock.patch.object(m, "load_source", return_value=FakeMod),
+                mock.patch.object(m, "enrich_pending", side_effect=lambda rows, *a: rows),
+                mock.patch.object(m, "send") as mock_send,
+            ):
+                code = m.run(args)
+            return code, mock_send
+
+    def test_quiet_empty_skips_mail_when_no_notices_and_no_warnings(self):
+        code, mock_send = self._run_with(notices=(), quiet_empty=True)
+        self.assertEqual(code, 0)
+        mock_send.assert_not_called()
+
+    def test_default_still_sends_empty_report_without_quiet_empty(self):
+        code, mock_send = self._run_with(notices=(), quiet_empty=False)
+        self.assertEqual(code, 0)
+        mock_send.assert_called_once()
+
+    def test_quiet_empty_still_sends_when_new_notice_found(self):
+        today_str = date.today().isoformat()
+        n = notice("中国浦东干部学院2026年保险服务公开招标公告", source="ccgp", sid="1", day=today_str)
+        code, mock_send = self._run_with(notices=[n], quiet_empty=True)
+        self.assertEqual(code, 0)
+        mock_send.assert_called_once()
+
+    def test_quiet_empty_still_sends_when_source_failure_reaches_threshold(self):
+        code, mock_send = self._run_with(fail_times=2, quiet_empty=True)
+        self.assertEqual(code, 0)
+        mock_send.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

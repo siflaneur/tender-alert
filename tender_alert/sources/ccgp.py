@@ -144,10 +144,11 @@ def fetch(session, cfg: Config, since: date, state: dict | None = None, dry_run:
     _get(session, HOME)  # 像正常访客一样先打开首页
     time.sleep(session.interval)  # 首页和搜索不在同一个域名，Session 的按域名限速管不到，手动停一下
 
-    # 1) 保险专项搜索（中央 + 地方）：保持近 7 天窗口，不被全量存档的 1 天增量压短
+    # 1) 保险专项搜索（仅中央单位 zygg）：保持近 7 天窗口，不被全量存档的 1 天增量压短；
+    #    上海地方公告（dfgg）100% 由 zfcg_sh 覆盖，只查中央单位既避免云端/本机分跑时重复提醒，也减少翻页限流风险
     ins_since = max(since, today - timedelta(days=INSURANCE_LOOKBACK_DAYS)) if state.get("ins_last_ok") else since
     found: dict[str, Notice] = {}
-    for n in _search(session, "保险", "0", ins_since):
+    for n in _search(session, "保险", "1", ins_since):
         found.setdefault(n.source_id, n)
     state["ins_last_ok"] = today.isoformat()
 
