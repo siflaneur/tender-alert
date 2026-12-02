@@ -55,7 +55,7 @@
     - 拆分为 `tender_alert/prior/` 子包：`matching.py`（规则与相似度）、`winners.py`（中标人提取）、`collectors.py`（各渠道查询）、`__init__.py`（`lookup_prior` / `enrich_pending` / `format_prior_text` 等对外接口）。
     - 将被跨模块复用的检索与解析函数提升为来源模块的公开函数或统一接口，并保留必要向后兼容导出以确保测试平滑过渡。
 
-- [ ] **抽离 `edu.py` 与 `orgs.py` 的公共基建**
+- [x] **抽离 `edu.py` 与 `orgs.py` 的公共基建**（2026-12-02 已完成）
   - **涉及文件**：`tender_alert/sources/{_common,edu,orgs}.py`、`tender_alert/prior.py`
   - **现状问题**：通用 HTML 列表解析器 `parse_list` 定义在 `edu.py`，却被 `orgs.py` 与 `prior.py` 反向导入；`_source_id` 在 `edu.py` 和 `orgs.py` 完全重复；两者的多子站遍历、`sub_health` 收集与 `>= 1/3` 失败阈值判断逻辑也高度一致。
   - **改进方案**：将 `parse_list`、`_source_id` 以及多子站调度/子健康追踪辅助函数（如 `run_sub_sources()`）下沉至 `sources/_common.py`（或新建 `sources/_html_list.py`）。

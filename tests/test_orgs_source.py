@@ -6,7 +6,8 @@ from datetime import date
 from unittest import mock
 
 from tender_alert.config import Config
-from tender_alert.sources import edu, orgs
+from tender_alert.sources import orgs
+from tender_alert.sources._common import parse_list, sub_source_id
 
 CFG = Config(keywords=["保险"], exclude=[], regions=["上海"], kinds=["tender"], lookback_days=30,
              sources=[], request_interval=0, failure_threshold=3, archive=True)
@@ -167,28 +168,28 @@ class ParserTitleTest(unittest.TestCase):
 
     def test_title_and_date_side_by_side_inside_link(self):
         # 中银国际：<a><p>标题</p><span>日期</span></a>
-        items = edu.parse_list('<ul id="articlelist"><li><a href="/main/a/20261113/1.shtml">'
-                               '<p>中银国际证券股份有限公司2027年网络设备维保采购项目采购邀请公告</p>'
-                               '<span class="time">2026-11-13</span></a></li></ul>', "https://www.bocichina.com/x")
+        items = parse_list('<ul id="articlelist"><li><a href="/main/a/20261113/1.shtml">'
+                           '<p>中银国际证券股份有限公司2027年网络设备维保采购项目采购邀请公告</p>'
+                           '<span class="time">2026-11-13</span></a></li></ul>', "https://www.bocichina.com/x")
         self.assertEqual(items, [("中银国际证券股份有限公司2027年网络设备维保采购项目采购邀请公告",
                                   "https://www.bocichina.com/main/a/20261113/1.shtml", "2026-11-13")])
 
     def test_full_title_in_descendant_title_attribute(self):
         # 中烟平台：<a><p><em>服务</em><span title="完整标题">…</span></p><p>发布日期: 2026-11-18</p></a>
-        items = edu.parse_list('<ul><li><a href="/zcfwzb/1.jhtml"><p><em class="fuwu">服务</em>'
-                               '<span title="上海烟草集团车辆保险服务项目公开招标公告">上海烟草集团车辆保险服务项…</span></p>'
-                               '<p><i>发布日期: &nbsp; 2026-11-18</i> 详情</p></a></li></ul>', "https://cgjy.tobacco.com.cn/x")
+        items = parse_list('<ul><li><a href="/zcfwzb/1.jhtml"><p><em class="fuwu">服务</em>'
+                           '<span title="上海烟草集团车辆保险服务项目公开招标公告">上海烟草集团车辆保险服务项…</span></p>'
+                           '<p><i>发布日期: &nbsp; 2026-11-18</i> 详情</p></a></li></ul>', "https://cgjy.tobacco.com.cn/x")
         self.assertEqual(items[0][0], "上海烟草集团车辆保险服务项目公开招标公告")
         self.assertEqual(items[0][2], "2026-11-18")
 
     def test_hospital_needs_survey_counts(self):
-        items = edu.parse_list('<li><a href="/c/1"><span>2026-09-02</span><h3>复旦大学附属肿瘤医院医疗责任险院内需求调查公告</h3></a></li>',
-                               "https://www.shca.org.cn/x")
+        items = parse_list('<li><a href="/c/1"><span>2026-09-02</span><h3>复旦大学附属肿瘤医院医疗责任险院内需求调查公告</h3></a></li>',
+                           "https://www.shca.org.cn/x")
         self.assertEqual(items[0][2], "2026-09-02")
 
     def test_two_digit_year_and_iconfont_noise(self):
         # 上海黄金交易所：<a class="title"><i>\ue60f</i><span class="txt">标题</span><span> 26-11-18</span></a>
-        items = edu.parse_list(
+        items = parse_list(
             '<li><a class="title" href="/gyjjs/cgzq/10007673"><i>\ue60f</i>'
             '<span class="txt">上海黄金交易所员工补充医疗保险采购结果公告</span>'
             '<i>\ue63a</i><span class="fr"> 26-11-18</span></a></li>',
@@ -202,7 +203,7 @@ class ParserTitleTest(unittest.TestCase):
 
     def test_trs_wcm_url_date(self):
         # 上海清算所：行内日期由前端脚本渲染，静态 HTML 里日期在文章路径 /t20261028_xxx.html
-        items = edu.parse_list(
+        items = parse_list(
             '<div class="news_details"><a href="./202610/t20261028_1893334.html">'
             '<p>银行间市场清算所股份有限公司员工团体医疗保险采购项目采购结果公告</p></a></div>',
             "https://www.shclearing.com.cn/xwgg/zcxx/",
@@ -228,9 +229,10 @@ class ParserTitleTest(unittest.TestCase):
         pinned_old = ROW.format(day="2024-01-01", href="/p0.htm", title="置顶的历史采购公告样本")
         recent = ROW.format(day="2026-11-15", href="/new.htm", title="最新车辆保险采购公告")
         many_old = "".join(ROW.format(day="2025-05-01", href=f"/old{i}.htm", title=f"历史设备采购公告{i}") for i in range(60))
-        items = edu.parse_list(f"<ul>{pinned_old}{recent}{many_old}</ul>", "https://caigou.smg.cn/x", stop_before="2026-10-19")
+        items = parse_list(f"<ul>{pinned_old}{recent}{many_old}</ul>", "https://caigou.smg.cn/x", stop_before="2026-10-19")
         self.assertIn("最新车辆保险采购公告", [t for t, _, _ in items])
         self.assertLess(len(items), 50)
+        self.assertEqual(sub_source_id("unionpay", "https://supplier.unionpay.com/a?id=1"), "unionpay:/a?id=1")
 
 
 if __name__ == "__main__":

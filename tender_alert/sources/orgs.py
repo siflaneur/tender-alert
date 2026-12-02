@@ -17,12 +17,10 @@ import json
 import logging
 import re
 from datetime import date
-from urllib.parse import urlsplit
 
 from ..config import Config
 from ..models import Notice
-from ._common import LegacyTLSAdapter, decode_html, outside_shanghai
-from .edu import parse_list
+from ._common import LegacyTLSAdapter, decode_html, outside_shanghai, parse_list, run_sub_sources, sub_source_id
 
 NAME = "上海企事业单位·自有采购网站"
 REGION_SCOPED = True  # 上海本地单位，或已在模块内筛掉外地分支
@@ -97,11 +95,6 @@ CWCC_TYPES = [
 _CWCC_DATE_RE = re.compile(r"(20\d{2})[-/](\d{1,2})[-/](\d{1,2})")
 
 
-def _source_id(key: str, url: str) -> str:
-    parts = urlsplit(url)
-    return f"{key}:{parts.path}{'?' + parts.query if parts.query else ''}"
-
-
 def fetch_org(session, key: str, org: str, urls: list[str], region_mode: bool | str,
               stop_before: str | None = None) -> list[Notice]:
     notices = []
@@ -116,7 +109,7 @@ def fetch_org(session, key: str, org: str, urls: list[str], region_mode: bool | 
                 continue
             if region_mode == "local" and outside_shanghai(title):
                 continue
-            notices.append(Notice(source="orgs", source_id=_source_id(key, url), title=title, url=url,
+            notices.append(Notice(source="orgs", source_id=sub_source_id(key, url), title=title, url=url,
                                   publish_date=day, purchaser=org, region="上海", kind="other"))
     return notices
 
@@ -241,25 +234,6 @@ def sub_name(sub_key: str) -> str | None:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    found: dict[str, Notice] = {}
-    failed: list[str] = []
-    sub_health: dict[str, tuple[str, str | None]] = {}
     jobs = [(key, org, fetch_org, (key, org, urls, sh, since.isoformat())) for key, org, urls, sh in ORGS]
     jobs.extend((key, org, func, ()) for key, org, func in API_ORGS)
-    for sub_key, org, func, args in jobs:
-        try:
-            batch = func(session, *args)
-        except Exception as e:  # 一个单位的网站出问题不影响别的，单独记连续失败次数
-            err = f"{type(e).__name__}: {str(e)[:200]}"
-            log.warning("%s 抓取失败：%s", org, err[:140])
-            failed.append(org)
-            sub_health[f"orgs:{sub_key}"] = (org, err)
-            continue
-        sub_health[f"orgs:{sub_key}"] = (org, None)
-        for n in batch:
-            if n.publish_date[:10] >= since.isoformat():
-                found.setdefault(n.source_id, n)
-    if len(failed) * 3 >= len(jobs):
-        raise RuntimeError(f"{len(jobs)} 个单位里有 {len(failed)} 个抓取失败：{'、'.join(failed[:8])}")
-    session.sub_health = sub_health
-    return list(found.values())
+    return run_sub_sources("orgs", session, jobs, since, log, unit_noun="个单位")

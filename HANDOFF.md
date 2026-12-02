@@ -69,7 +69,7 @@ tender_alert/
   recording.py     --record 用的录制器：把来源收到的响应按顺序存成 tests/fixtures/<来源>.json.gz
   sources/
     __init__.py    来源模块的约定（见下）
-    _common.py     outside_shanghai（按标题判断是否外地分支）、LegacyTLSAdapter（兼容旧式 TLS）
+    _common.py     decode_html、parse_list（通用列表解析）、sub_source_id、run_sub_sources（多子站调度与子健康追踪）、outside_shanghai、LegacyTLSAdapter
     zfcg_sh.py     上海政府采购网
     airport.py     上海机场集团·阳光采购
     shggzy.py      上海公共资源交易平台·国企采购
@@ -420,3 +420,4 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/__main__.py`、`deploy/setup-linux.sh`、`tests/test_core.py`、`TODO.md`、`HANDOFF.md` · 修复云端 `logs/cron.log` 无轮转重复膨胀：新增 `--no-stdout` 参数让定时任务仅写 5MB×3 轮转日志文件，`setup-linux.sh` 的 cron 重定向改为 `--no-stdout >/dev/null 2>> logs/cron.log`（仅保留 stderr 崩溃输出） · 191 个测试全部通过
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/__main__.py`、`tests/test_core.py`、`TODO.md`、`HANDOFF.md` · 保护 `previews/` 中的手工报告：`write_preview` 清理逻辑改为仅匹配自动生成的时间戳文件名 `YYYYMMDD-HHMMSS.html`，避免误删手工生成的汇总/核查 HTML 文件 · 191 个测试全部通过
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/prior/{__init__,matching,winners,collectors}.py`（替代原 `prior.py`）、`tender_alert/sources/{zfcg_sh,shggzy,ceair,airport,gtht,sse,ccgp}.py`、`tests/test_prior.py`、`TODO.md`、`HANDOFF.md` · 拆分 `prior.py` 为 `tender_alert/prior/` 子包（规则、中标人提取、渠道采集、公开入口），并将跨模块调用的检索/解析函数提升为各来源模块的公开方法，消除跨模块 `_` 私有函数强耦合 · 191 个测试全部通过
+- 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/sources/{_common,edu,orgs}.py`、`tender_alert/prior/collectors.py`、`tests/{test_edu_source,test_orgs_source}.py`、`TODO.md`、`HANDOFF.md` · 抽离 `edu` 与 `orgs` 公共基建：将通用 HTML 列表解析器 `parse_list`、去重键 `sub_source_id` 及多子站健康调度器 `run_sub_sources()` 下沉至 `sources/_common.py`，消除 `orgs`/`prior` 对 `edu` 的反向依赖及重复代码 · 191 个测试全部通过

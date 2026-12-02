@@ -6,6 +6,7 @@ from unittest import mock
 
 from tender_alert.config import Config
 from tender_alert.sources import edu
+from tender_alert.sources._common import parse_list
 
 CFG = Config(keywords=["保险"], exclude=[], regions=["上海"], kinds=["tender"], lookback_days=30,
              sources=[], request_interval=0, failure_threshold=3, archive=True)
@@ -14,7 +15,7 @@ BASE = "https://zb.example.edu.cn/1310/list.htm"
 
 class ParseListTest(unittest.TestCase):
     def one(self, html):
-        items = edu.parse_list(html, BASE)
+        items = parse_list(html, BASE)
         self.assertEqual(len(items), 1, items)
         return items[0]
 
@@ -71,13 +72,13 @@ class ParseListTest(unittest.TestCase):
             <li><span>2026-10-29</span><a href="/c.htm">某大学采购管理办法（2026年修订）</a></li>
             <li><a href="/d.htm">没有日期的某设备采购公告</a></li>
             <li><span>2026-11-09</span><a href="/e.htm">分布式存储服务器竞价公告</a></li></ul>"""
-        self.assertEqual([t for t, _, _ in edu.parse_list(html, BASE)], ["分布式存储服务器竞价公告"])
+        self.assertEqual([t for t, _, _ in parse_list(html, BASE)], ["分布式存储服务器竞价公告"])
 
     def test_one_date_far_away_is_not_borrowed(self):
         # 整个列表只有页脚一个日期时，不能把它当成每条公告的日期
         html = "<div>" + "".join(f'<p><a href="/{i}.htm">第{i}号实验设备采购公告</a></p>' for i in range(8)) + \
                "<span>更新于 2026-11-11</span></div>"
-        self.assertEqual(edu.parse_list(html, BASE), [])
+        self.assertEqual(parse_list(html, BASE), [])
 
 
 class FakeResponse:

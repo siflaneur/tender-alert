@@ -9,8 +9,7 @@ from ..config import Config
 from ..http import set_host_interval
 from ..models import classify_kind
 from ..sources import airport, ccgp, ceair, gtht, orgs, shggzy, sse, zfcg_sh
-from ..sources._common import decode_html
-from ..sources.edu import parse_list
+from ..sources._common import decode_html, parse_list
 from .matching import is_same_project, parse_date, search_keywords, unit_anchor
 from .winners import extract_winners
 

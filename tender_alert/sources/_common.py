@@ -1,9 +1,15 @@
-"""几个全国性企业来源（东航、上海银行、国泰海通）共用的小工具。"""
+"""各来源与往年核查共用的网页解码、HTML 列表解析、多子站调度及地区过滤工具。"""
 
+import logging
 import re
 import ssl
+from datetime import date
+from urllib.parse import urljoin, urlsplit
 
+from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
+
+from ..models import Notice
 
 # 外地省市和大区名。不含「华东」（上海属于华东）
 _REGIONS = (
@@ -64,3 +70,147 @@ class LegacyTLSAdapter(HTTPAdapter):
         ctx.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
         kwargs["ssl_context"] = ctx
         return super().init_poolmanager(*args, **kwargs)
+
+
+_URL_DATE_RE = re.compile(r"/(?:t)?(20\d{2})/?(\d{2})(\d{2})(?:_|/)")  # 文章地址里的发布日期：/2026/1103/ 或 /t20261118_
+_DATE_RES = [
+    re.compile(r"(20\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})"),
+    re.compile(r"(?<!\d)(\d{1,2})\s+(20\d{2})\s*[-/.]\s*(\d{1,2})(?!\d)"),  # 同济、上财：「09 2026-11」，日在前
+    re.compile(r"(?<!\d)(\d{1,2})\s*[-/.]\s*(\d{1,2})\s+(20\d{2})(?!\d)"),  # 应用技术大学：「11-09 2026」，年在后
+    re.compile(r"(?<!\d)(2\d)-(\d{2})-(\d{2})(?!\d)"),  # 上海黄金交易所：「26-11-18」，两位年份
+]
+_TITLE_CLASS = re.compile(r"title|tit |bt ", re.I)
+# 标题里要有采购招标的字样，免得把导航、新闻、制度文件当成公告
+_WANT = re.compile(r"采购|招标|中标|成交|询价|比选|磋商|竞价|谈判|单一来源|遴选|征集|比价|询比|流标|废标|结果公[示告]|候选人|"
+                   r"需求调查|需求公示|征求意见|邀请公告")
+_SKIP = re.compile(r"办法|规定|细则|制度|指南|流程图?$|模板|值班|培训|须知|下载|操作手册|工作会|管理中心$|办公室$|通知$|的通知|调研|党支部|"
+                   r"^(?:更多|首页|采购公告|招标公告|中标公告|结果公告|成交公告|采购信息|招标信息|采购意向公开?|政府采购意向公开)$")
+_ROW_TAGS = ("li", "tr", "dd", "dl", "div", "p", "td")
+
+
+def _find_date(text: str) -> str | None:
+    for i, rx in enumerate(_DATE_RES):
+        m = rx.search(text)
+        if m:
+            a, b, c = m.groups()
+            y, mo, d = ((a, b, c), (b, c, a), (c, a, b), ("20" + a, b, c))[i]
+            try:
+                return date(int(y), int(mo), int(d)).isoformat()
+            except ValueError:
+                continue
+    return None
+
+
+def _extract_link_title(a) -> str:
+    """链接的标题：优先 title 属性（正文常被截成「…」），整行都在链接里时取里面的标题元素。"""
+    text = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
+    attr = re.sub(r"\s+", " ", a.get("title") or "").strip()
+    if attr and not attr.startswith(("/", "http")):  # 二工大的 title 属性里放的是网址
+        return attr
+    inner = a.find(class_=_TITLE_CLASS) or a.find(["h1", "h2", "h3", "h4", "h5", "em"])
+    if inner is not None:
+        inner_text = re.sub(r"\s+", " ", inner.get_text(" ", strip=True))
+        if len(inner_text) >= 6:
+            return inner_text
+    titled = a.find(attrs={"title": True})  # 中烟平台：完整标题在里面某个 span 的 title 属性里
+    if titled is not None and len(titled["title"].strip()) >= 6:
+        return re.sub(r"\s+", " ", titled["title"]).strip()
+    if _find_date(text):  # 链接里标题和日期挨在一起（中银国际：<p>标题</p><span>日期</span>），取带采购字样的那一块
+        for el in a.find_all(["p", "span", "div"]):
+            part = re.sub(r"\s+", " ", el.get_text(" ", strip=True))
+            if len(part) >= 6 and _WANT.search(part) and not _find_date(part):
+                return part
+    return text
+
+
+def _row_date(node, title: str, whole_row: bool = False) -> str | None:
+    """在一行里找发布日期。先看短小的元素（日期一般单独放在 span/div 里，有的还拆成「日」和「年月」两块），
+    免得把摘要里的截止日期、标题里的日期当成发布日期。"""
+    for el in node.find_all(True):
+        text = el.get_text(" ", strip=True)
+        if len(text) <= 24 and text not in title:
+            day = _find_date(text)
+            if day:
+                return day
+    if whole_row:
+        return None
+    return _find_date(node.get_text(" ", strip=True).replace(title, " "))
+
+
+def parse_list(html: str, base_url: str, stop_before: str | None = None) -> list[tuple[str, str, str]]:
+    """从列表页里取出 (标题, 链接, 日期)。日期在标题链接所在的那一行里找，找不到的不要。
+
+    给了 stop_before（YYYY-MM-DD）时，针对 SMG 这类单页几千条全历史按时间倒序排列的页面，
+    连续遇到 40 条早于 stop_before 的公告就提前停下（留足余量兼容顶部少量置顶旧公告）。
+    """
+    soup = BeautifulSoup(html, "lxml")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+    items: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    old_streak = 0
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip()
+        if not href or href.startswith(("javascript", "#", "mailto")):
+            continue
+        title = _extract_link_title(a)
+        if not 6 <= len(title) <= 150 or not _WANT.search(title) or _SKIP.search(title):
+            continue
+        day = _row_date(a, title, whole_row=True)  # 有的网站整行都包在链接里
+        node = a
+        for _ in range(4):  # 否则往上找「这一行」：最近的、文字不长、里面有日期的容器
+            if day:
+                break
+            node = node.parent
+            if node is None or node.name in ("body", "html"):
+                break
+            if node.name not in _ROW_TAGS:
+                continue
+            if len(node.get_text(" ", strip=True)) > len(title) + 120:
+                break
+            if len({x["href"] for x in node.find_all("a", href=True)}) > 2:
+                break  # 已经是好几条公告的共同容器了，里面的日期不属于这一条
+            day = _row_date(node, title)
+        url = urljoin(base_url, href)
+        if not day:  # 行里没有带年份的日期（海事大学只写「11月03日」）：用文章地址里的日期
+            m = _URL_DATE_RE.search(url)
+            day = _find_date("-".join(m.groups())) if m else None
+        if day and url not in seen:
+            seen.add(url)
+            items.append((title, url, day))
+            if stop_before:
+                old_streak = old_streak + 1 if day[:10] < stop_before else 0
+                if old_streak >= 40:
+                    break
+    return items
+
+
+def sub_source_id(key: str, url: str) -> str:
+    parts = urlsplit(url)
+    return f"{key}:{parts.path}{'?' + parts.query if parts.query else ''}"
+
+
+def run_sub_sources(source: str, session, jobs: list[tuple], since: date,
+                    logger: logging.Logger, unit_noun: str = "个单位") -> list[Notice]:
+    """逐个执行多子站来源（edu / orgs）的任务，独立记录子健康状态并在失败达 1/3 时整体报错。"""
+    found: dict[str, Notice] = {}
+    failed: list[str] = []
+    sub_health: dict[str, tuple[str, str | None]] = {}
+    since_str = since.isoformat()
+    for sub_key, label, func, args in jobs:
+        try:
+            batch = func(session, *args)
+        except Exception as e:
+            err = f"{type(e).__name__}: {str(e)[:200]}"
+            logger.warning("%s 抓取失败：%s", label, err[:140])
+            failed.append(label)
+            sub_health[f"{source}:{sub_key}"] = (label, err)
+            continue
+        sub_health[f"{source}:{sub_key}"] = (label, None)
+        for n in batch:
+            if n.publish_date[:10] >= since_str:
+                found.setdefault(n.source_id, n)
+    if len(failed) * 3 >= len(jobs):
+        raise RuntimeError(f"{len(jobs)} {unit_noun}里有 {len(failed)} 个抓取失败：{'、'.join(failed[:8])}")
+    session.sub_health = sub_health
+    return list(found.values())
