@@ -17,7 +17,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from ..config import Config
+from ..config import Config, today_cst
 from ..models import Notice
 from ._common import outside_shanghai
 
@@ -234,7 +234,7 @@ def _detail_url(link: str) -> str:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    today = date.today()
+    today = today_cst()
     found: dict[str, Notice] = {}
     terms = [None] if cfg.archive else list(SEARCH_TERMS)  # None = 不带标题条件的全量
     for term in terms:

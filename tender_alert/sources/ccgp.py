@@ -17,7 +17,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
-from ..config import Config
+from ..config import Config, today_cst
 from ..http import set_host_interval
 from ..models import Notice
 
@@ -123,7 +123,7 @@ def _search(session, kw: str, bid_sort: str, since: date, max_pages: int = MAX_P
             "dbselect": "bidx",
             "kw": kw,
             "start_time": since.strftime("%Y:%m:%d"),
-            "end_time": date.today().strftime("%Y:%m:%d"),
+            "end_time": today_cst().strftime("%Y:%m:%d"),
             "timeType": "6",  # 指定时间范围
             "displayZone": "上海",
             "zoneId": "31",
@@ -143,7 +143,7 @@ INSURANCE_LOOKBACK_DAYS = 7  # 保险搜索固定覆盖近 7 天（上海仅 1 �
 
 def fetch(session, cfg: Config, since: date, state: dict | None = None, dry_run: bool = False) -> list[Notice]:
     state = state if state is not None else {}
-    today = date.today()
+    today = today_cst()
     iv = max(getattr(session, "interval", 0.0), ARCHIVE_INTERVAL if cfg.archive else MIN_INTERVAL)
     set_host_interval(session, HOME, iv)
     set_host_interval(session, SEARCH_URL, iv)

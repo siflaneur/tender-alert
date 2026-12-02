@@ -12,7 +12,7 @@ import logging
 import re
 from datetime import date
 
-from ..config import Config
+from ..config import Config, today_cst
 from ..models import Notice
 
 NAME = "上海公共资源交易平台·国企采购"
@@ -69,7 +69,7 @@ def _query(session, keywords: list[str] | None, since: date, offset: int) -> dic
         "unionCondition": [_cond("searchtitle", k) for k in keywords] if keywords else None,
         "time": [{"fieldName": "webdate",
                   "startTime": since.strftime("%Y-%m-%d 00:00:00"),
-                  "endTime": date.today().strftime("%Y-%m-%d 23:59:59")}],
+                  "endTime": today_cst().strftime("%Y-%m-%d 23:59:59")}],
         "highlights": "", "statistics": None, "accuracy": "", "noParticiple": "1",
         "searchRange": None, "noWd": True,
     }

@@ -3,7 +3,7 @@
 import unittest
 from datetime import date, datetime, timedelta, timezone
 
-from tender_alert.config import Config
+from tender_alert.config import CST, Config, today_cst
 import json
 
 from unittest import mock
@@ -12,7 +12,6 @@ from tender_alert.sources import airport, baowu, ccgp, ceair, ebscn, gtht, shggz
 
 CFG = Config(keywords=["保险"], exclude=[], regions=["上海"], kinds=["tender", "correction", "other"],
              lookback_days=30, sources=[], request_interval=0, failure_threshold=3, archive=True)
-CST = timezone(timedelta(hours=8))
 
 
 class FakeResponse:
@@ -137,7 +136,7 @@ class KeywordFreeListsTest(unittest.TestCase):
         self.assertIn("ins_last_ok", state)
 
     def test_ccgp_same_day_central_uses_today_window(self):
-        today = date.today()
+        today = today_cst()
         seen_params = []
         empty = '<p>共找到<span>0</span>条</p><script>Pager({size:1, current:0})</script>'
 

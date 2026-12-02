@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 from unittest import mock
 
-from tender_alert.config import Config, MailSettings
+from tender_alert.config import Config, MailSettings, today_cst
 from tender_alert.filters import in_region, in_window, match, still_matches
 from tender_alert.mailer import build_html, send
 from tender_alert.models import Notice, classify_kind
@@ -395,7 +395,7 @@ class OnceADayTest(unittest.TestCase):
         self.store = Store(Path(self.tmp.name) / "t.db")
         self.cfg = replace(CFG, once_a_day=("edu",))
         self.args = Namespace(sources=None, record=False, dry_run=False)
-        self.today = date.today()
+        self.today = today_cst()
 
     def tearDown(self):
         self.store.db.close()
@@ -507,7 +507,7 @@ class QuietEmptyTest(unittest.TestCase):
         mock_send.assert_called_once()
 
     def test_quiet_empty_still_sends_when_new_notice_found(self):
-        today_str = date.today().isoformat()
+        today_str = today_cst().isoformat()
         n = notice("中国浦东干部学院2026年保险服务公开招标公告", source="ccgp", sid="1", day=today_str)
         code, mock_send = self._run_with(notices=[n], quiet_empty=True)
         self.assertEqual(code, 0)
@@ -536,6 +536,38 @@ class ResolveSourcesTest(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["tender_alert", "--exclude-sources", "ccgp", "edu,orgs"]):
             args = parse_args()
         self.assertEqual(args.exclude_sources, ["ccgp", "edu,orgs"])
+
+
+class TimezoneCstTest(unittest.TestCase):
+    def test_cst_helpers_and_deadline_ignore_host_timezone(self):
+        from datetime import datetime, timezone
+        from tender_alert import config
+
+        # 模拟宿主机在 UTC 15:50（对应北京时间 23:50，同一天；而日本时间已到次日 00:50）
+        fake_now_cst = datetime(2026, 12, 2, 23, 50, 0, tzinfo=config.CST)
+        with mock.patch.object(config, "datetime") as mock_dt:
+            mock_dt.now.side_effect = lambda tz=None: fake_now_cst if tz == config.CST else datetime(2026, 12, 3, 0, 50)
+            self.assertEqual(config.today_cst(), date(2026, 12, 2))
+            self.assertEqual(config.iso_now_cst(), "2026-12-02T23:50:00")
+
+            # 截止时间 2026-12-02 23:55 按北京时间尚未截止（不能被东京 00:50 误判为已截止）
+            row = {
+                "publish_date": "2026-12-02",
+                "kind": "tender",
+                "url": "https://example.com/1",
+                "title": "车辆保险项目",
+                "purchaser": "测试单位",
+                "source": "zfcg_sh",
+                "keywords": "保险",
+                "extra": '{"deadline": "2026-12-02 23:55"}',
+            }
+            html = build_html([row], [], {"zfcg_sh": "上海政府采购网"})
+            self.assertNotIn("已截止", html)
+
+            # 截止时间 2026-12-02 23:45 按北京时间已截止
+            row["extra"] = '{"deadline": "2026-12-02 23:45"}'
+            html_expired = build_html([row], [], {"zfcg_sh": "上海政府采购网"})
+            self.assertIn("已截止", html_expired)
 
 
 if __name__ == "__main__":

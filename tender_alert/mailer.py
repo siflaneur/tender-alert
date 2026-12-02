@@ -1,13 +1,12 @@
 import json
 import smtplib
 import sqlite3
-from datetime import datetime
 from email.header import Header
 from email.mime.text import MIMEText
 from email.utils import formataddr
 from html import escape
 
-from .config import MailSettings
+from .config import MailSettings, now_cst
 
 KIND_LABELS = {
     "tender": "招标/采购",
@@ -40,7 +39,7 @@ def build_html(rows: list[sqlite3.Row], warnings: list[str], source_names: dict[
         for r in rows:
             extra = json.loads(r["extra"] or "{}")
             deadline = extra.get("deadline")
-            if deadline and deadline < datetime.now().strftime("%Y-%m-%d %H:%M"):
+            if deadline and deadline < now_cst().strftime("%Y-%m-%d %H:%M"):
                 deadline += "（已截止）"
             details = [
                 f"预算 {extra['budget']}" if extra.get("budget") else None,

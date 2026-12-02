@@ -10,10 +10,10 @@
 
 import logging
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
 
-from ..config import Config
+from ..config import CST, Config, now_cst
 from ..models import Notice
 
 NAME = "上海政府采购网"
@@ -23,7 +23,6 @@ INCREMENTAL = True  # 全量存档时按类型抓全部列表，只抓上次成�
 log = logging.getLogger(__name__)
 
 BASE = "https://www.zfcg.sh.gov.cn"
-CST = timezone(timedelta(hours=8))
 PAGE_SIZE = 15  # 接口每页最多返回 15 条
 MAX_PAGES = 10
 
@@ -104,7 +103,7 @@ def _detail_url(rec: dict) -> str:
 def _search(session, second_code: str, keyword: str, title_search: bool, since: date) -> list[dict]:
     begin = datetime.combine(since, datetime.min.time(), tzinfo=CST)
     # 有些公告的发布时间是当天稍晚的预约时间，结束时间往后放一天
-    end = datetime.now(CST) + timedelta(days=1)
+    end = now_cst() + timedelta(days=1)
     rows: list[dict] = []
     for page in range(1, MAX_PAGES + 1):
         resp = session.post(

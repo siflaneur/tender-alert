@@ -4,11 +4,11 @@ import copy
 import logging
 import os
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from .config import ROOT, load_config, load_mail_settings
+from .config import ROOT, iso_now_cst, load_config, load_mail_settings, now_cst, today_cst
 from .export import export_archive_csv, export_csv, export_json
 from .filters import in_region, in_window, match, still_matches
 from .http import PoliteSession, wait_for_network
@@ -71,7 +71,7 @@ def parse_args() -> argparse.Namespace:
 def write_preview(subject: str, html: str, preview_dir: Path | None = None) -> Path:
     out_dir = preview_dir or (ROOT / "previews")
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{datetime.now():%Y%m%d-%H%M%S}.html"
+    path = out_dir / f"{now_cst():%Y%m%d-%H%M%S}.html"
     path.write_text(f"<html><head><meta charset='utf-8'><title>{subject}</title></head><body>{html}</body></html>", encoding="utf-8")
     old = sorted(out_dir.glob("*.html"), key=lambda p: (p.stat().st_mtime, p.name))[:-MAX_PREVIEWS]
     for p in old:
@@ -168,7 +168,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
 
     keys = resolve_sources(cfg.sources, args.sources, getattr(args, "exclude_sources", None))
-    today = date.today()
+    today = today_cst()
     since = today - timedelta(days=cfg.lookback_days)
     store = Store(DB_PATH, scratch=args.dry_run)
     try:
@@ -354,7 +354,7 @@ def main() -> int:
         if not acquired:
             log.warning("已有另一个 tender-alert 实例正在正式运行，本次跳过避免锁库或重复发信")
             return 0
-        started = datetime.now().isoformat(timespec="seconds")  # 只重新导出这次运行动过的月份
+        started = iso_now_cst()  # 只重新导出这次运行动过的月份
         try:
             code = run(args)
         except Exception:

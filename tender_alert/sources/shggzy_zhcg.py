@@ -21,7 +21,7 @@ from datetime import date
 
 from bs4 import BeautifulSoup
 
-from ..config import Config
+from ..config import Config, today_cst
 from ..http import set_host_interval
 from ..models import Notice
 
@@ -160,7 +160,7 @@ def _search(session, keyword: str, token: str, since: date) -> list[tuple]:
     """网站搜索：标题含关键词、发布日期在回看范围内。不带日期范围的话结果按相关度乱序。"""
     params = {
         "cgr": "", "title": keyword, "channelId": SEARCH_CHANNEL, "origin": "", "inDates": "", "ext": "",
-        "timeBegin": since.isoformat(), "timeEnd": f"{date.today().isoformat()} 23:59:59",
+        "timeBegin": since.isoformat(), "timeEnd": f"{today_cst().isoformat()} 23:59:59",
         "ext1": "", "ext2": "", "ext3": "", "cExt": token,
     }
     rows: list[tuple[str, str, str]] = []
@@ -202,5 +202,5 @@ def fetch(session, cfg: Config, since: date, state: dict, dry_run: bool = False)
                 n = _notice(path, title, day, token)
                 notices.setdefault(n.source_id, n)
     if backfill:
-        state["backfilled"] = date.today().isoformat()
+        state["backfilled"] = today_cst().isoformat()
     return list(notices.values())

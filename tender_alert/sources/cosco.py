@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 
-from ..config import Config
+from ..config import Config, today_cst
 from ..models import Notice
 
 NAME = "中远海运·集团采购信息系统"
@@ -112,7 +112,7 @@ def _published(row: dict) -> str | None:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    today = date.today()
+    today = today_cst()
     notices = []
     for row in _rows(session, since, today):
         title = (row.get("annoName") or "").strip()

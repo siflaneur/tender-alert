@@ -1,13 +1,31 @@
 import os
 import tomllib
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 
+CST = timezone(timedelta(hours=8))
+
 ALL_KINDS = ["tender", "correction", "result", "intent", "other"]
+
+
+def now_cst() -> datetime:
+    """返回固定东八区（UTC+8）当前时间，消除对宿主系统时区设置的依赖。"""
+    return datetime.now(CST)
+
+
+def today_cst() -> date:
+    """返回固定东八区（UTC+8）当前日期。"""
+    return now_cst().date()
+
+
+def iso_now_cst() -> str:
+    """返回不含时区后缀的东八区 ISO 时间字符串（兼容既有库表与缓存格式）。"""
+    return now_cst().replace(tzinfo=None).isoformat(timespec="seconds")
 
 
 @dataclass

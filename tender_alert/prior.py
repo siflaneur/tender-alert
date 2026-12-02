@@ -20,7 +20,7 @@ from datetime import date, timedelta
 
 from bs4 import BeautifulSoup
 
-from .config import Config
+from .config import Config, today_cst
 from .http import set_host_interval
 from .models import classify_kind
 from .sources import airport, ccgp, ceair, gtht, orgs, shggzy, sse, zfcg_sh
@@ -732,7 +732,7 @@ def lookup_prior(row, cfg: Config, store, session, cache: dict | None = None) ->
     if not unit_anchor(title, purchaser):
         return {"status": "none"}
 
-    cur_date = _parse_date(row["publish_date"]) or date.today()
+    cur_date = _parse_date(row["publish_date"]) or today_cst()
     since_3y = cur_date - timedelta(days=LOOKBACK_YEARS_DAYS)
     cache = cache if cache is not None else {}
 

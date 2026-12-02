@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 
-from tender_alert.config import Config
+from tender_alert.config import Config, today_cst
 from tender_alert.sources import shggzy_zhcg
 
 CFG = Config(keywords=["保险"], exclude=[], regions=["上海"], kinds=["tender"], lookback_days=7,
@@ -114,7 +114,7 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(by_id["7"].title, "车辆保险项目采购公告")
         self.assertEqual(by_id["7"].kind, "tender")
         self.assertEqual(by_id["8"].kind, "other")  # 采购意向的路径前缀不认识，交给 classify_kind 按标题判断
-        self.assertEqual(state["backfilled"], date.today().isoformat())
+        self.assertEqual(state["backfilled"], today_cst().isoformat())
         self.assertEqual(state["jyxxwzcggg"], ["5"])
 
         # 第二次运行不再搜索；第 1 页已经包含上次看过的那条，所以只看第 1 页

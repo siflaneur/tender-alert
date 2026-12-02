@@ -24,11 +24,11 @@ import re
 import shutil
 import subprocess
 import tempfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 
 from bs4 import BeautifulSoup
 
-from ..config import Config
+from ..config import Config, now_cst
 from ..models import Notice, classify_kind
 
 NAME = "上海申通地铁·采购电子商务平台"
@@ -57,8 +57,6 @@ _TABS = {
 
 _CONTENT_ID_RE = re.compile(r"^(?:tagContent(?:Mj)?|openBiddingContent)\d+$")
 _DATE_RE = re.compile(r"\[(\d{4})(\d{2})(\d{2})\]")
-
-_CST = timezone(timedelta(hours=8))
 
 _CHROME_CANDIDATES = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -206,7 +204,7 @@ def _parse(html: str) -> list[Notice]:
 
 
 def _now() -> datetime:
-    return datetime.now(_CST)  # 固定按北京时间判断开放时段，兼容默认 UTC 时区的云服务器
+    return now_cst()  # 固定按北京时间判断开放时段，兼容非东八区服务器
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:

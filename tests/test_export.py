@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from tender_alert import __main__ as cli
+from tender_alert.config import today_cst
 from tender_alert.export import COLUMNS, export_archive_csv, export_csv, export_json
 from tender_alert.models import Notice
 from tender_alert.store import Store
@@ -81,7 +82,7 @@ class ArchiveExportTest(unittest.TestCase):
 
     def test_splits_by_month(self):
         written = export_archive_csv(self.db, self.out)
-        this_month = date.today().strftime("%Y-%m")  # 日期不明的按首次发现的月份归档
+        this_month = today_cst().strftime("%Y-%m")  # 日期不明的按首次发现的月份归档
         expected = {"2026-10": 1, "2026-11": 1}
         expected[this_month] = expected.get(this_month, 0) + 1
         self.assertEqual(written, expected)

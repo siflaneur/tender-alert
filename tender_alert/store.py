@@ -2,9 +2,10 @@ import contextlib
 import json
 import re
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
+from .config import iso_now_cst, today_cst
 from .models import Notice
 
 SCHEMA = """
@@ -115,7 +116,7 @@ class Store:
 
     def _copy_working_set(self, path: Path) -> None:
         """--dry-run 内存库只复制小表及近 90 天/含保险字样的存档行，避免存档多年膨胀后整库拷贝变慢。"""
-        cutoff = (date.today() - timedelta(days=90)).isoformat()
+        cutoff = (today_cst() - timedelta(days=90)).isoformat()
         self.db.execute("ATTACH DATABASE ? AS disk", (str(path),))
         try:
             for tbl in ("notices", "source_health", "source_state"):
@@ -213,7 +214,7 @@ class Store:
                 notice.source, notice.source_id, notice.title, norm, notice.url,
                 notice.publish_date, notice.purchaser, notice.notice_type, notice.kind,
                 ",".join(keywords), json.dumps(notice.extra, ensure_ascii=False),
-                datetime.now().isoformat(timespec="seconds"), duplicate_of,
+                iso_now_cst(), duplicate_of,
             ),
         )
         self._commit()
@@ -232,7 +233,7 @@ class Store:
         ).fetchall()
 
     def mark_notified(self, rows: list[sqlite3.Row]) -> None:
-        now = datetime.now().isoformat(timespec="seconds")
+        now = iso_now_cst()
         self.db.executemany(
             "UPDATE notices SET notified_at = ? WHERE source = ? AND source_id = ?",
             [(now, r["source"], r["source_id"]) for r in rows],
@@ -263,7 +264,7 @@ class Store:
             "INSERT INTO source_health (source, consecutive_failures, last_success) VALUES (?, 0, ?)"
             " ON CONFLICT(source) DO UPDATE SET consecutive_failures = 0, alerted = 0,"
             " last_success = excluded.last_success",
-            (source, datetime.now().isoformat(timespec="seconds")),
+            (source, iso_now_cst()),
         )
         self._commit()
 
@@ -304,7 +305,7 @@ class Store:
             " FROM archive WHERE source = ? AND source_id = ?",
             (notice.source, notice.source_id),
         ).fetchone()
-        now = datetime.now().isoformat(timespec="seconds")
+        now = iso_now_cst()
         if existing is None:
             self.db.execute(
                 "INSERT INTO archive (source, source_id, title, url, publish_date, purchaser, notice_type, kind,"

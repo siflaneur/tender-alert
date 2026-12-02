@@ -8,10 +8,11 @@ tests/fixtures/<来源>.json.gz。测试里用 tests/replay.py 的 ReplaySession
 import base64
 import gzip
 import json
-from datetime import datetime
 from pathlib import Path
 
 import requests
+
+from .config import iso_now_cst
 
 
 class Recorder:
@@ -29,7 +30,7 @@ class Recorder:
 
     def save(self, path: Path, **meta) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = {**meta, "recorded_at": datetime.now().isoformat(timespec="seconds"), "responses": self.responses}
+        data = {**meta, "recorded_at": iso_now_cst(), "responses": self.responses}
         with gzip.open(path, "wt", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
 

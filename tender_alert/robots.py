@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 
 import requests
 
+from .config import iso_now_cst, now_cst
+
 log = logging.getLogger(__name__)
 
 CACHE_DAYS = 7
@@ -108,7 +110,7 @@ class RobotsGuard:
         if origin in self._unreachable:
             return []
         entry = self.cache.get(origin)
-        if entry and datetime.fromisoformat(entry["fetched"]) > datetime.now() - timedelta(days=CACHE_DAYS):
+        if entry and datetime.fromisoformat(entry["fetched"]) > now_cst().replace(tzinfo=None) - timedelta(days=CACHE_DAYS):
             return [tuple(r) for r in entry["rules"]]
         try:
             # 直接用 requests 的原始方法，不经过 PoliteSession 的检查和重试
@@ -126,7 +128,7 @@ class RobotsGuard:
             return []
         resp.encoding = resp.encoding or "utf-8"
         rules = parse(resp.text) if resp.status_code < 400 and _looks_like_rules(resp) else []
-        self.cache[origin] = {"fetched": datetime.now().isoformat(timespec="seconds"), "rules": rules}
+        self.cache[origin] = {"fetched": iso_now_cst(), "rules": rules}
         self._save()
         return rules
 

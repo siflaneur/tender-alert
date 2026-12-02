@@ -29,7 +29,7 @@
   - **现状问题**：当前云端需要手工从 `config.toml` 删除 `ccgp`，本机通过 `--sources ccgp --quiet-empty` 运行。以后本地修改关键词或排除词并同步到云端时，`git pull` 容易在 `config.toml` 上冲突。
   - **改进方案**：新增 `--exclude-sources` CLI 参数（或支持不进 git 的 `config.local.toml` 局部覆盖），云端和本机共用同一份 `config.toml`，云端 `crontab` 改为 `./run.sh --exclude-sources ccgp`（或读取本地覆盖）。
 
-- [ ] **统一东八区（`UTC+8`）时间基准**
+- [x] **统一东八区（`UTC+8`）时间基准**（2026-12-02 已完成）
   - **涉及文件**：`tender_alert/__main__.py`、`tender_alert/mailer.py`、`tender_alert/store.py`、`tender_alert/prior.py`、`tender_alert/sources/{ccgp,baowu,cosco,shggzy,shggzy_zhcg,shmetro,zfcg_sh}.py`
   - **现状问题**：仅 `shmetro.py` 和 `zfcg_sh.py` 显式使用 `UTC+8`，其余模块直接调用系统本地 `date.today()` / `datetime.now()`，在非东八区环境下运行会出现 `once_a_day`、`已截止` 判定及接口起止日期的跨天偏差。
   - **改进方案**：抽离统一的 `now_cst()` / `today_cst()`（固定 `Asia/Shanghai` / `UTC+8`）供全项目调用，消除对宿主 `TZ` 环境变量的依赖。
