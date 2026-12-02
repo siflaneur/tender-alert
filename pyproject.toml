@@ -5,7 +5,7 @@ description = "上海保险类招标公告定时监测与邮件提醒"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "requests>=2.31",
+    "requests>=2.32",
     "beautifulsoup4>=4.12",
     "lxml>=5.0",
     "python-dotenv>=1.0",

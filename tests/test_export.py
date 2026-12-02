@@ -128,6 +128,21 @@ class ArchiveExportTest(unittest.TestCase):
         self.assertEqual(written["2026-12"], expected_dec)
         self.assertEqual(written["2027-01"], 1)
 
+    def test_invalid_month_falls_back_instead_of_writing_empty_csv(self):
+        from tender_alert.export import _month_bounds
+
+        self.assertIsNone(_month_bounds("2026-00"))
+        self.assertIsNone(_month_bounds("2026-99"))
+        store = Store(self.db)
+        store.archive(notice("异常月份采购公告", "zfcg_sh", "bad1", "2026-99-01"))
+        store.db.close()
+
+        written = export_archive_csv(self.db, self.out)
+        self.assertEqual(written["2026-99"], 1)
+        with open(self.out / "2026-99.csv", encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual([r["标题"] for r in rows], ["异常月份采购公告"])
+
 
 if __name__ == "__main__":
     unittest.main()

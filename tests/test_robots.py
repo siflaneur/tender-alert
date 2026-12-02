@@ -83,6 +83,42 @@ class GuardTest(unittest.TestCase):
                 guard2.check(self.session, "https://www.shggzy.com/jyxxwzcggg/1")
         req.assert_not_called()
 
+    def test_concurrent_checks_deduplicate_origin_fetch_and_keep_cache_valid(self):
+        import json
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        counts = {}
+        lock = threading.Lock()
+
+        def fake_request(_self, method, url, **kwargs):
+            with lock:
+                counts[url] = counts.get(url, 0) + 1
+            time.sleep(0.02)
+            return response(200, "User-agent: *\nDisallow: /private/\n")
+
+        urls = [
+            "https://same1.example/a",
+            "https://same1.example/b",
+            "https://same1.example/c",
+            "https://same2.example/x",
+            "https://same2.example/y",
+            "https://same1.example/d",
+        ]
+        with mock.patch.object(requests.Session, "request", fake_request), \
+                ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda u: self.guard.check(requests.Session(), u), urls))
+
+        self.assertEqual(counts, {
+            "https://same1.example/robots.txt": 1,
+            "https://same2.example/robots.txt": 1,
+        })
+        saved = json.loads(self.guard.cache_path.read_text(encoding="utf-8"))
+        self.assertIn("https://same1.example", saved)
+        self.assertIn("https://same2.example", saved)
+        self.assertEqual(list(Path(self.tmp.name).glob("*.tmp")), [])
+
 
 class PoliteSessionRobotsTest(unittest.TestCase):
     def test_params_are_checked_and_blocked_request_is_not_sent(self):

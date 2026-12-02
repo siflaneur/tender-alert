@@ -41,10 +41,6 @@ from .winners import extract_winners
 
 log = logging.getLogger(__name__)
 
-# 兼容别名
-_collect_source_specific = collect_source_specific
-_collect_ccgp = collect_ccgp
-
 
 def pick_best(candidates: list[Candidate]) -> dict:
     """从候选历史公告中选出最有参考价值的一条（最新一轮优先；同轮内有中标结果的优先）。"""

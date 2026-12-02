@@ -273,6 +273,14 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(mode.lower(), "wal")
         self.assertEqual(timeout, 5000)
 
+    def test_scratch_store_enables_busy_timeout(self):
+        scratch = Store(Path(self.tmp.name) / "t.db", scratch=True)
+        try:
+            timeout = scratch.db.execute("PRAGMA busy_timeout").fetchone()[0]
+            self.assertEqual(timeout, 5000)
+        finally:
+            scratch.db.close()
+
 
 class ArchiveConfigTest(unittest.TestCase):
     def test_fetch_kinds_follows_archive_switch(self):
@@ -737,7 +745,58 @@ class ConcurrentFetchTest(unittest.TestCase):
                 mock.patch.object(PoliteSession, "close", tracked_close),
             ):
                 self.assertEqual(m.run(args), 0)
-            self.assertEqual(closed_count, 2)  # 抓取 session + prior_session 各关闭 1 次
+            self.assertEqual(closed_count, 3)  # root_session + 抓取子 session + prior_session 各关闭 1 次
+
+    def test_fetch_and_prior_share_rate_limit_state(self):
+        from argparse import Namespace
+        from dataclasses import replace
+        import tender_alert.__main__ as m
+
+        today_str = today_cst().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            cfg = replace(CFG, sources=["ceair"], archive=False)
+            mail = MailSettings("", 465, "", "", [])
+            args = Namespace(
+                dry_run=False, sources=None, exclude_sources=None, quiet_empty=False,
+                days=None, test_mail=False, export_json=False, export_archive=False,
+                record=False, verbose=False,
+            )
+
+            class Mod:
+                NAME = "东方航空"
+                REGION_SCOPED = True
+                STATEFUL = False
+
+                @staticmethod
+                def fetch(session, c, since):
+                    session.set_host_interval("caigou.ceair.com", 5.0)
+                    session.mark_requested("caigou.ceair.com")
+                    with session._lock:
+                        session._slow["caigou.ceair.com"] = 10.0
+                    return [notice("东航某单位车辆保险招标公告", source="ceair", sid="c1", day=today_str)]
+
+            seen_in_prior = {}
+
+            def fake_enrich(rows, _cfg, _store, prior_session):
+                seen_in_prior["interval"] = prior_session._host_intervals.get("caigou.ceair.com")
+                seen_in_prior["slow"] = prior_session._slow.get("caigou.ceair.com")
+                seen_in_prior["last"] = prior_session._last.get("caigou.ceair.com")
+                return rows
+
+            with (
+                mock.patch.object(m, "DB_PATH", db_path),
+                mock.patch.object(m, "load_config", return_value=cfg),
+                mock.patch.object(m, "load_mail_settings", return_value=mail),
+                mock.patch.object(m, "wait_for_network", return_value=True),
+                mock.patch.object(m, "load_source", return_value=Mod),
+                mock.patch.object(m, "enrich_pending", side_effect=fake_enrich),
+                mock.patch.object(m, "write_preview", return_value=Path(tmp) / "p.html"),
+            ):
+                self.assertEqual(m.run(args), 0)
+            self.assertEqual(seen_in_prior["interval"], 5.0)
+            self.assertEqual(seen_in_prior["slow"], 10.0)
+            self.assertIsNotNone(seen_in_prior["last"])
 
 
 if __name__ == "__main__":

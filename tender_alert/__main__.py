@@ -220,88 +220,86 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
         fetch_tasks.append(task)
         plan.append(("fetch", key, None))
 
-    # 2) 网络抓取：--record 录制或单来源时顺序执行；多来源实跑时跨域名并发抓取
-    def _fetch_one(task: tuple):
-        key, module, src_since, state, state_before = task
-        with PoliteSession(interval=cfg.request_interval, robots=robots) as session:
-            if args.record:
-                session.recorder = Recorder()
-            try:
+    # 2) 网络抓取与往年核查共享同一个根限速状态，避免刚抓完立刻重打同域名触发限流
+    with PoliteSession(interval=cfg.request_interval, robots=robots) as root_session:
+        def _fetch_one(task: tuple):
+            key, module, src_since, state, state_before = task
+            with root_session.fork() as session:
+                if args.record:
+                    session.recorder = Recorder()
+                try:
+                    if getattr(module, "STATEFUL", False):
+                        notices = module.fetch(session, cfg, src_since, state, dry_run=args.dry_run)
+                    else:
+                        notices = module.fetch(session, cfg, src_since)
+                    sub_health = dict(getattr(session, "sub_health", {}))
+                    return key, module, src_since, state, state_before, notices, sub_health, session.recorder, None
+                except Exception as e:
+                    return key, module, src_since, state, state_before, None, {}, None, e
+
+        if len(fetch_tasks) > 1 and not args.record:
+            with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(fetch_tasks))) as pool:
+                fetched_map = {res[0]: res for res in pool.map(_fetch_one, fetch_tasks)}
+        else:
+            fetched_map = {res[0]: res for res in (_fetch_one(t) for t in fetch_tasks)}
+
+        # 3) 回到主线程按原始来源顺序写入数据库，保证去重主来源判定稳定
+        for kind, key, load_err in plan:
+            if kind == "skipped":
+                report.append({"name": source_names[key], "skipped": True})
+                continue
+            if kind == "load_error":
+                failures = store.record_failure(key, f"{type(load_err).__name__}: {load_err}")
+                log.error("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures, exc_info=load_err)
+                report.append({"name": source_names.get(key, key), "error": f"{type(load_err).__name__}: {load_err}"[:120],
+                               "failures": failures})
+                continue
+
+            _, module, src_since, state, state_before, notices, sub_health, recorder, err = fetched_map[key]
+            if err is not None:
+                failures = store.record_failure(key, f"{type(err).__name__}: {err}")
+                log.error("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures, exc_info=err)
+                report.append({"name": source_names.get(key, key), "error": f"{type(err).__name__}: {err}"[:120],
+                               "failures": failures})
+                continue
+            if args.record and recorder and recorder.responses:
+                recorder.save(FIXTURE_DIR / f"{key}.json.gz", source=key, since=src_since.isoformat(),
+                              archive=cfg.archive, state=state_before)
+                log.info("%s：已录下 %d 个响应做测试样本", module.NAME, len(recorder.responses))
+
+            new = archived = 0
+            with store.batch():
+                store.record_success(key)
+                for sub_key, (sub_label, sub_err) in sub_health.items():
+                    source_names[sub_key] = f"{module.NAME} · {sub_label}"
+                    if sub_err is None:
+                        store.record_success(sub_key)
+                    else:
+                        sub_failures = store.record_failure(sub_key, sub_err)
+                        log.info("%s 连续第 %d 次抓取失败", source_names[sub_key], sub_failures)
+                for n in notices:
+                    if n.kind == "other":
+                        n.kind = classify_kind(n.notice_type, n.title)
+                    if cfg.archive and in_region(n, cfg, module.REGION_SCOPED):
+                        archived += store.archive(n)
+                    if not in_window(n, cfg, today):
+                        continue
+                    hits = match(n, cfg, module.REGION_SCOPED)
+                    if not hits:
+                        log.debug("未命中 [%s] %s %s", n.kind, n.publish_date[:10], n.title)  # 用 -v 查看，方便调关键词
+                    elif store.add(n, hits, cfg.sources):
+                        new += 1
                 if getattr(module, "STATEFUL", False):
-                    notices = module.fetch(session, cfg, src_since, state, dry_run=args.dry_run)
-                else:
-                    notices = module.fetch(session, cfg, src_since)
-                recorded = list(session.recorder.responses) if session.recorder else []
-                sub_health = dict(getattr(session, "sub_health", {}))
-                return key, module, src_since, state, state_before, notices, sub_health, recorded, None
-            except Exception as e:
-                return key, module, src_since, state, state_before, None, {}, [], e
+                    store.set_state(key, state)
+            log.info("%s：抓到 %d 条，新命中 %d 条%s", module.NAME, len(notices), new,
+                     f"，新存档 {archived} 条" if cfg.archive else "")
+            report.append({"name": module.NAME, "fetched": len(notices), "new": new,
+                           "archived": archived if cfg.archive else None})
 
-    if len(fetch_tasks) > 1 and not args.record:
-        with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(fetch_tasks))) as pool:
-            fetched_map = {res[0]: res for res in pool.map(_fetch_one, fetch_tasks)}
-    else:
-        fetched_map = {res[0]: res for res in (_fetch_one(t) for t in fetch_tasks)}
-
-    # 3) 回到主线程按原始来源顺序写入数据库，保证去重主来源判定稳定
-    for kind, key, load_err in plan:
-        if kind == "skipped":
-            report.append({"name": source_names[key], "skipped": True})
-            continue
-        if kind == "load_error":
-            failures = store.record_failure(key, f"{type(load_err).__name__}: {load_err}")
-            log.error("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures, exc_info=load_err)
-            report.append({"name": source_names.get(key, key), "error": f"{type(load_err).__name__}: {load_err}"[:120],
-                           "failures": failures})
-            continue
-
-        _, module, src_since, state, state_before, notices, sub_health, recorded, err = fetched_map[key]
-        if err is not None:
-            failures = store.record_failure(key, f"{type(err).__name__}: {err}")
-            log.error("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures, exc_info=err)
-            report.append({"name": source_names.get(key, key), "error": f"{type(err).__name__}: {err}"[:120],
-                           "failures": failures})
-            continue
-        if args.record and recorded:
-            rec = Recorder()
-            rec.responses = recorded
-            rec.save(FIXTURE_DIR / f"{key}.json.gz", source=key, since=src_since.isoformat(),
-                     archive=cfg.archive, state=state_before)
-            log.info("%s：已录下 %d 个响应做测试样本", module.NAME, len(recorded))
-
-        new = archived = 0
-        with store.batch():
-            store.record_success(key)
-            for sub_key, (sub_label, sub_err) in sub_health.items():
-                source_names[sub_key] = f"{module.NAME} · {sub_label}"
-                if sub_err is None:
-                    store.record_success(sub_key)
-                else:
-                    sub_failures = store.record_failure(sub_key, sub_err)
-                    log.info("%s 连续第 %d 次抓取失败", source_names[sub_key], sub_failures)
-            for n in notices:
-                if n.kind == "other":
-                    n.kind = classify_kind(n.notice_type, n.title)
-                if cfg.archive and in_region(n, cfg, module.REGION_SCOPED):
-                    archived += store.archive(n)
-                if not in_window(n, cfg, today):
-                    continue
-                hits = match(n, cfg, module.REGION_SCOPED)
-                if not hits:
-                    log.debug("未命中 [%s] %s %s", n.kind, n.publish_date[:10], n.title)  # 用 -v 查看，方便调关键词
-                elif store.add(n, hits, cfg.sources):
-                    new += 1
-            if getattr(module, "STATEFUL", False):
-                store.set_state(key, state)
-        log.info("%s：抓到 %d 条，新命中 %d 条%s", module.NAME, len(notices), new,
-                 f"，新存档 {archived} 条" if cfg.archive else "")
-        report.append({"name": module.NAME, "fetched": len(notices), "new": new,
-                       "archived": archived if cfg.archive else None})
-
-    rows = [r for r in store.pending(since.isoformat()) if still_matches(r, cfg)]
-    if rows and not args.record:
-        with PoliteSession(interval=cfg.request_interval, robots=robots) as prior_session:
-            rows = [r for r in enrich_pending(rows, cfg, store, prior_session) if still_matches(r, cfg)]
+        rows = [r for r in store.pending(since.isoformat()) if still_matches(r, cfg)]
+        if rows and not args.record:
+            with root_session.fork() as prior_session:
+                rows = [r for r in enrich_pending(rows, cfg, store, prior_session) if still_matches(r, cfg)]
     failing = [
         f for f in store.unalerted_failures(cfg.failure_threshold)
         if f["source"].partition(":")[0] in keys

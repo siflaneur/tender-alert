@@ -109,7 +109,7 @@ def _parse(html: str) -> tuple[list[Notice], int]:
     return notices, int(pages.group(1)) if pages else 1
 
 
-def _search(session, kw: str, bid_sort: str, since: date, max_pages: int = MAX_PAGES) -> list[Notice]:
+def search_notices(session, kw: str, bid_sort: str, since: date, max_pages: int = MAX_PAGES) -> list[Notice]:
     notices: list[Notice] = []
     for page in range(1, max_pages + 1):
         html = _get(session, SEARCH_URL, headers={"Referer": HOME}, params={
@@ -146,10 +146,6 @@ def warm_up(session) -> None:
     _get(session, HOME)
 
 
-def search_notices(session, kw: str, bid_sort: str, since: date, max_pages: int = MAX_PAGES) -> list[Notice]:
-    return _search(session, kw, bid_sort, since, max_pages)
-
-
 def fetch(session, cfg: Config, since: date, state: dict | None = None, dry_run: bool = False) -> list[Notice]:
     state = state if state is not None else {}
     today = today_cst()
@@ -163,7 +159,7 @@ def fetch(session, cfg: Config, since: date, state: dict | None = None, dry_run:
     #    上海地方公告（dfgg）100% 由 zfcg_sh 覆盖，只查中央单位既避免云端/本机分跑时重复提醒，也减少翻页限流风险
     ins_since = max(since, today - timedelta(days=INSURANCE_LOOKBACK_DAYS)) if state.get("ins_last_ok") else since
     found: dict[str, Notice] = {}
-    for n in _search(session, "保险", "1", ins_since):
+    for n in search_notices(session, "保险", "1", ins_since):
         found.setdefault(n.source_id, n)
     state["ins_last_ok"] = today.isoformat()
 
@@ -178,7 +174,7 @@ def fetch(session, cfg: Config, since: date, state: dict | None = None, dry_run:
         else:
             central_since = since
         try:
-            central = _search(session, "", "1", central_since, ARCHIVE_MAX_PAGES)
+            central = search_notices(session, "", "1", central_since, ARCHIVE_MAX_PAGES)
         except RateLimited as e:
             log.warning("在沪中央单位搜索被限流，本次只保留保险搜索结果，下次从 %s 补抓：%s", central_since, e)
             central = []

@@ -121,6 +121,8 @@ def _month_bounds(month: str) -> tuple[str, str] | None:
     if not m:
         return None
     year, mon = int(m.group(1)), int(m.group(2))
+    if not 1 <= mon <= 12:
+        return None
     nxt = f"{year + 1:04d}-01" if mon == 12 else f"{year:04d}-{mon + 1:02d}"
     return f"{year:04d}-{mon:02d}", nxt
 

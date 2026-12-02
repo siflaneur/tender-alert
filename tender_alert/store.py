@@ -106,6 +106,7 @@ class Store:
             self.db = sqlite3.connect(":memory:")
             self.db.row_factory = sqlite3.Row
             self.db.executescript(SCHEMA)
+            self.db.execute("PRAGMA busy_timeout=5000")
             if path.exists():
                 self._copy_working_set(path)
         else:

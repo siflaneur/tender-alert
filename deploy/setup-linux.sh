@@ -29,6 +29,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$EXCLUDE_SOURCES" && "$INSTALL_CRON" -eq 0 ]]; then
+  echo "错误：--exclude-sources 仅在配合 --install-cron 注册定时任务时生效" >&2
+  exit 2
+fi
+
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_DIR"
 
