@@ -101,6 +101,31 @@ class ArchiveExportTest(unittest.TestCase):
         sqlite3.connect(empty).close()
         self.assertEqual(export_archive_csv(empty, self.out), {})
 
+    def test_december_rollover_and_indexed_query_plan(self):
+        from tender_alert.export import _month_bounds
+
+        self.assertEqual(_month_bounds("2026-12"), ("2026-12", "2027-01"))
+        store = Store(self.db)
+        store.archive(notice("年末采购公告", "zfcg_sh", "d1", "2026-12-31 23:00"))
+        store.archive(notice("年初采购公告", "zfcg_sh", "j1", "2027-01-01 09:00"))
+        plan = " ".join(
+            str(tuple(r)) for r in store.db.execute(
+                "EXPLAIN QUERY PLAN SELECT * FROM archive"
+                " WHERE (publish_date >= ? AND publish_date < ? AND publish_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*')"
+                " OR (publish_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*' AND first_seen >= ? AND first_seen < ?)"
+                " ORDER BY publish_date DESC, first_seen DESC",
+                ("2026-12", "2027-01", "2026-12", "2027-01"),
+            ).fetchall()
+        )
+        store.db.close()
+        self.assertIn("idx_archive_date", plan)
+        self.assertIn("idx_archive_first_seen", plan)
+
+        written = export_archive_csv(self.db, self.out)
+        expected_dec = 2 if today_cst().strftime("%Y-%m") == "2026-12" else 1
+        self.assertEqual(written["2026-12"], expected_dec)
+        self.assertEqual(written["2027-01"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

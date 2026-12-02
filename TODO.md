@@ -74,7 +74,7 @@
   - **现状问题**：`session` 与 `prior_session` 创建后未显式调用 `close()`。
   - **改进方案**：改为 `with PoliteSession(...) as session:` 上下文管理，确保每次任务或每个来源结束后释放底层连接池资源。
 
-- [ ] **SQLite 长期性能与并发读写优化**
+- [x] **SQLite 长期性能与并发读写优化**（2026-12-02 已完成）
   - **涉及文件**：`tender_alert/store.py`、`tender_alert/export.py`
   - **现状问题**：未启用 `PRAGMA journal_mode=WAL` 与 `busy_timeout`，定时任务写库与外部导出/查库并发时容易锁库；`archive` 表（约 1.9 万条，按日增约 1,000 条一年将达 35 万+）在 `export_archive_csv` 中使用 `WHERE CASE WHEN ... END = ?` 按月筛选，无法命中 `idx_archive_date` 索引，每次导出都会全表扫描。
   - **改进方案**：

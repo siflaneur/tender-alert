@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS archive (
     PRIMARY KEY (source, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_archive_date ON archive(publish_date);
+CREATE INDEX IF NOT EXISTS idx_archive_first_seen ON archive(first_seen);
 CREATE INDEX IF NOT EXISTS idx_archive_last_seen ON archive(last_seen);
 CREATE TABLE IF NOT EXISTS source_state (
     source TEXT PRIMARY KEY,
@@ -111,6 +112,8 @@ class Store:
             path.parent.mkdir(parents=True, exist_ok=True)
             self.db = sqlite3.connect(path)
             self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA busy_timeout=5000")
             self.db.executescript(SCHEMA)
         self._renormalize()
 
@@ -156,8 +159,11 @@ class Store:
     def _renormalize(self) -> None:
         """去重规则改过后，把已有记录的 norm_title 按新规则重算（表很小，每次启动检查一遍）。"""
         rows = self.db.execute("SELECT source, source_id, title, norm_title FROM notices").fetchall()
-        changed = [(normalize_title(r["title"]), r["source"], r["source_id"])
-                   for r in rows if normalize_title(r["title"]) != r["norm_title"]]
+        changed = []
+        for r in rows:
+            norm = normalize_title(r["title"])
+            if norm != r["norm_title"]:
+                changed.append((norm, r["source"], r["source_id"]))
         if changed:
             self.db.executemany("UPDATE notices SET norm_title = ? WHERE source = ? AND source_id = ?", changed)
             self.db.commit()

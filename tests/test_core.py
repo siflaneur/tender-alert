@@ -267,6 +267,12 @@ class StoreTest(unittest.TestCase):
             self.store.archive(notice("批量存档2", sid="2"))
         self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM archive").fetchone()[0], 2)
 
+    def test_disk_store_enables_wal_and_busy_timeout(self):
+        mode = self.store.db.execute("PRAGMA journal_mode").fetchone()[0]
+        timeout = self.store.db.execute("PRAGMA busy_timeout").fetchone()[0]
+        self.assertEqual(mode.lower(), "wal")
+        self.assertEqual(timeout, 5000)
+
 
 class ArchiveConfigTest(unittest.TestCase):
     def test_fetch_kinds_follows_archive_switch(self):

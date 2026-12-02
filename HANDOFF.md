@@ -23,7 +23,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | 18 个数据来源都已实现、启用 17 个（金采网 cfcpn 已停用；edu 含 29 所高校，orgs 含 21 家企事业/金融基础设施/招标代理，子单位支持独立连续失败告警），含往年续标与曾经中标公司核查模块 `prior.py`，支持 Windows 与 Linux 云服务器部署（`run.sh`、`deploy/`）及 `--quiet-empty` 静默空报告模式，184 个单元测试全部通过（含 16 个启用 HTTP 来源及 cfcpn 的真实响应回放，申通走无头浏览器无样本） |
+| 代码 | 18 个数据来源都已实现、启用 17 个（金采网 cfcpn 已停用；edu 含 29 所高校，orgs 含 21 家企事业/金融基础设施/招标代理，子单位支持独立连续失败告警），含往年续标与曾经中标公司核查子包 `prior/`，支持 Windows 与 Linux 云服务器部署（`run.sh`、`deploy/`）、`--exclude-sources`、`--quiet-empty`、`--no-stdout`、统一东八区时间基准、跨域名并发抓取及 SQLite WAL/索引导出，197 个单元测试全部通过（含 16 个启用 HTTP 来源及 cfcpn 的真实响应回放，申通走无头浏览器无样本） |
 | 真实运行 | 云端已于 2026-11-19 22:00 接管 16 个非 `ccgp` 来源并稳定发信；本机仅补 `ccgp`（在沪中央单位） |
 | 邮箱 | **已配置**：SMTP 发信（如 QQ 邮箱 `smtp.qq.com:465`），发信/收件邮箱与授权码均在本地 `.env` 配置，不进 git（模板见 `.env.example`） |
 | 定时任务 | **云端**：Linux `crontab` 每天 **10:00、15:00、22:00** 运行（`config.toml` 去掉 `ccgp`）。**本机**：Windows `TenderAlert` 已于 2026-11-19 重新注册为仅补 `ccgp`（`-m tender_alert --sources ccgp --quiet-empty`，每天 10:00、15:00、22:00，关闭睡眠唤醒、开启开机补跑）；脚本支持 `install-task.ps1 -Sources ccgp -QuietEmpty -NoWake` |
@@ -423,3 +423,4 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/sources/{_common,edu,orgs}.py`、`tender_alert/prior/collectors.py`、`tests/{test_edu_source,test_orgs_source}.py`、`TODO.md`、`HANDOFF.md` · 抽离 `edu` 与 `orgs` 公共基建：将通用 HTML 列表解析器 `parse_list`、去重键 `sub_source_id` 及多子站健康调度器 `run_sub_sources()` 下沉至 `sources/_common.py`，消除 `orgs`/`prior` 对 `edu` 的反向依赖及重复代码 · 191 个测试全部通过
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/{http,robots,__main__}.py`、`tender_alert/sources/_common.py`、`tests/{test_network,test_core,test_orgs_source}.py`、`TODO.md`、`HANDOFF.md` · 跨域名安全并发抓取：`PoliteSession` 增加同域名互斥锁、`fork()` 子 Session 及线程安全计时；`RobotsGuard` 增加并发锁与原子写缓存；主流程与 `run_sub_sources` 在非 `--record` 实网模式下按最大 5 线程并发抓取独立域名、主线程按原始优先级顺序落库；`--record` 与测试回放保持串行 · 194 个测试全部通过
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/__main__.py`、`tender_alert/sources/_common.py`、`tests/test_core.py`、`TODO.md`、`HANDOFF.md` · 显式管理 `PoliteSession` 生命周期：主流程抓取 `session`、`prior_session` 及 `run_sub_sources` 并发子 Session 统一改为 `with` 上下文管理自动关闭释放连接池，并补充单元测试 · 195 个测试全部通过
+- 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/{store,export}.py`、`tests/{test_core,test_export}.py`、`TODO.md`、`HANDOFF.md` · SQLite 长期性能与并发读写优化：磁盘库启用 `WAL` 与 `busy_timeout=5000`（只读导出连接同步配置 `busy_timeout=5000`），新增 `idx_archive_first_seen` 索引并将 `export_archive_csv` 按月过滤改为可走 `idx_archive_date`/`idx_archive_first_seen` 范围查询；简化 `Store._renormalize` 避免重复归一化计算 · 197 个测试全部通过

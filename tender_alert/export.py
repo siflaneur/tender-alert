@@ -10,6 +10,7 @@ import csv
 import json
 import logging
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -46,6 +47,7 @@ def load_rows(db_path: Path) -> list[dict]:
     """读出所有主记录（不含重复转载），按发布日期从新到旧，每条是 列名 → 值。"""
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)  # 只读打开，不影响正在运行的程序
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout=5000")
     try:
         records = db.execute(
             "SELECT * FROM notices WHERE duplicate_of IS NULL ORDER BY publish_date DESC, first_seen DESC"
@@ -111,6 +113,18 @@ _MONTH_SQL = (
 )
 
 
+_MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+
+
+def _month_bounds(month: str) -> tuple[str, str] | None:
+    m = _MONTH_RE.match(month)
+    if not m:
+        return None
+    year, mon = int(m.group(1)), int(m.group(2))
+    nxt = f"{year + 1:04d}-01" if mon == 12 else f"{year:04d}-{mon + 1:02d}"
+    return f"{year:04d}-{mon:02d}", nxt
+
+
 def export_archive_csv(db_path: Path, out_dir: Path, touched_since: str | None = None) -> dict[str, int]:
     """按发布月份导出全量存档，返回 {月份: 条数}。
 
@@ -119,6 +133,7 @@ def export_archive_csv(db_path: Path, out_dir: Path, touched_since: str | None =
     """
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA busy_timeout=5000")
     try:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'archive'").fetchone():
             return {}
@@ -130,9 +145,20 @@ def export_archive_csv(db_path: Path, out_dir: Path, touched_since: str | None =
         names: dict[str, str] = {}
         written: dict[str, int] = {}
         for month in sorted(months):
-            records = db.execute(
-                f"SELECT * FROM archive WHERE {_MONTH_SQL} = ? ORDER BY publish_date DESC, first_seen DESC", (month,)
-            ).fetchall()
+            bounds = _month_bounds(month)
+            if bounds:
+                start, end = bounds
+                records = db.execute(
+                    "SELECT * FROM archive"
+                    " WHERE (publish_date >= ? AND publish_date < ? AND publish_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*')"
+                    " OR (publish_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]*' AND first_seen >= ? AND first_seen < ?)"
+                    " ORDER BY publish_date DESC, first_seen DESC",
+                    (start, end, start, end),
+                ).fetchall()
+            else:
+                records = db.execute(
+                    f"SELECT * FROM archive WHERE {_MONTH_SQL} = ? ORDER BY publish_date DESC, first_seen DESC", (month,)
+                ).fetchall()
             rows = [{col: get(r, json.loads(r["extra"] or "{}"), _source_name(r["source"], names))
                      for col, get in ARCHIVE_COLUMNS} for r in records]
 
