@@ -684,6 +684,53 @@ class ConcurrentFetchTest(unittest.TestCase):
                 m.run(rec_args)
                 mock_pool.assert_not_called()
 
+    def test_polite_sessions_are_closed_via_context_manager(self):
+        from argparse import Namespace
+        from dataclasses import replace
+        import tender_alert.__main__ as m
+        from tender_alert.http import PoliteSession
+
+        today_str = today_cst().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            cfg = replace(CFG, sources=["zfcg_sh"], archive=False)
+            mail = MailSettings("", 465, "", "", [])
+            args = Namespace(
+                dry_run=False, sources=None, exclude_sources=None, quiet_empty=False,
+                days=None, test_mail=False, export_json=False, export_archive=False,
+                record=False, verbose=False,
+            )
+
+            class Mod:
+                NAME = "测试来源"
+                REGION_SCOPED = True
+                STATEFUL = False
+
+                @staticmethod
+                def fetch(session, c, since):
+                    return [notice("某单位车辆保险公开招标公告", source="zfcg_sh", sid="s1", day=today_str)]
+
+            closed_count = 0
+            orig_close = PoliteSession.close
+
+            def tracked_close(self):
+                nonlocal closed_count
+                closed_count += 1
+                return orig_close(self)
+
+            with (
+                mock.patch.object(m, "DB_PATH", db_path),
+                mock.patch.object(m, "load_config", return_value=cfg),
+                mock.patch.object(m, "load_mail_settings", return_value=mail),
+                mock.patch.object(m, "wait_for_network", return_value=True),
+                mock.patch.object(m, "load_source", return_value=Mod),
+                mock.patch.object(m, "enrich_pending", side_effect=lambda rows, *a: rows),
+                mock.patch.object(m, "write_preview", return_value=Path(tmp) / "p.html"),
+                mock.patch.object(PoliteSession, "close", tracked_close),
+            ):
+                self.assertEqual(m.run(args), 0)
+            self.assertEqual(closed_count, 2)  # 抓取 session + prior_session 各关闭 1 次
+
 
 if __name__ == "__main__":
     unittest.main()

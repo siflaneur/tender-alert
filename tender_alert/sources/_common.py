@@ -1,6 +1,7 @@
 """各来源与往年核查共用的网页解码、HTML 列表解析、多子站调度及地区过滤工具。"""
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import logging
 import re
 import ssl
@@ -210,14 +211,12 @@ def run_sub_sources(source: str, session, jobs: list[tuple], since: date,
 
     def _run_one(job: tuple):
         sub_key, label, func, args = job
-        worker = session.fork() if concurrent else session
-        try:
-            return sub_key, label, func(worker, *args), None
-        except Exception as e:
-            return sub_key, label, None, e
-        finally:
-            if concurrent:
-                worker.close()
+        ctx = session.fork() if concurrent else contextlib.nullcontext(session)
+        with ctx as worker:
+            try:
+                return sub_key, label, func(worker, *args), None
+            except Exception as e:
+                return sub_key, label, None, e
 
     if concurrent:
         with ThreadPoolExecutor(max_workers=min(SUB_SOURCE_WORKERS, len(jobs))) as pool:

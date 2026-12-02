@@ -69,7 +69,7 @@
   - **现状问题**：当前主流程串行遍历 17 个来源，`edu.py`（29 个高校域名）和 `orgs.py`（21 个机构域名）内部也串行请求，全量一轮耗时约 3.5–4 分钟。
   - **改进方案**：由于限速本就按域名独立计时，可在保证 `PoliteSession` 按域名计数与退避线程安全的前提下，使用 `ThreadPoolExecutor(max_workers=4~6)` 并发抓取不同独立域名；SQLite 写入留在主线程汇总；`--record` 录制模式保持串行以保证样本顺序稳定。预期全量运行可压至 1 分钟以内。
 
-- [ ] **显式管理 `PoliteSession` 生命周期**
+- [x] **显式管理 `PoliteSession` 生命周期**（2026-12-02 已完成）
   - **涉及文件**：`tender_alert/__main__.py`
   - **现状问题**：`session` 与 `prior_session` 创建后未显式调用 `close()`。
   - **改进方案**：改为 `with PoliteSession(...) as session:` 上下文管理，确保每次任务或每个来源结束后释放底层连接池资源。

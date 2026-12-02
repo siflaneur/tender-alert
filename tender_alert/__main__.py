@@ -223,21 +223,19 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
     # 2) 网络抓取：--record 录制或单来源时顺序执行；多来源实跑时跨域名并发抓取
     def _fetch_one(task: tuple):
         key, module, src_since, state, state_before = task
-        session = PoliteSession(interval=cfg.request_interval, robots=robots)
-        if args.record:
-            session.recorder = Recorder()
-        try:
-            if getattr(module, "STATEFUL", False):
-                notices = module.fetch(session, cfg, src_since, state, dry_run=args.dry_run)
-            else:
-                notices = module.fetch(session, cfg, src_since)
-            recorded = list(session.recorder.responses) if session.recorder else []
-            sub_health = dict(getattr(session, "sub_health", {}))
-            return key, module, src_since, state, state_before, notices, sub_health, recorded, None
-        except Exception as e:
-            return key, module, src_since, state, state_before, None, {}, [], e
-        finally:
-            session.close()
+        with PoliteSession(interval=cfg.request_interval, robots=robots) as session:
+            if args.record:
+                session.recorder = Recorder()
+            try:
+                if getattr(module, "STATEFUL", False):
+                    notices = module.fetch(session, cfg, src_since, state, dry_run=args.dry_run)
+                else:
+                    notices = module.fetch(session, cfg, src_since)
+                recorded = list(session.recorder.responses) if session.recorder else []
+                sub_health = dict(getattr(session, "sub_health", {}))
+                return key, module, src_since, state, state_before, notices, sub_health, recorded, None
+            except Exception as e:
+                return key, module, src_since, state, state_before, None, {}, [], e
 
     if len(fetch_tasks) > 1 and not args.record:
         with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(fetch_tasks))) as pool:
@@ -302,8 +300,8 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
 
     rows = [r for r in store.pending(since.isoformat()) if still_matches(r, cfg)]
     if rows and not args.record:
-        prior_session = PoliteSession(interval=cfg.request_interval, robots=robots)
-        rows = [r for r in enrich_pending(rows, cfg, store, prior_session) if still_matches(r, cfg)]
+        with PoliteSession(interval=cfg.request_interval, robots=robots) as prior_session:
+            rows = [r for r in enrich_pending(rows, cfg, store, prior_session) if still_matches(r, cfg)]
     failing = [
         f for f in store.unalerted_failures(cfg.failure_threshold)
         if f["source"].partition(":")[0] in keys
