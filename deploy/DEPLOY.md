@@ -79,6 +79,11 @@ cd ~/tender-alert
 bash deploy/setup-linux.sh --install-cron
 ```
 
+> 若某来源对云机房 IP 有访问限制（例如中国政府采购网 `ccgp`），可在注册定时任务时传入 `--exclude-sources ccgp`（不修改 `config.toml`，避免后续 `git pull` 冲突），并把该来源留给本地电脑补抓：
+> ```bash
+> bash deploy/setup-linux.sh --install-cron --exclude-sources ccgp
+> ```
+
 2. **在本地笔记本停用 Windows 定时任务**，防止两边同时跑导致重复发邮件：
 
 ```powershell

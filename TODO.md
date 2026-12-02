@@ -24,7 +24,7 @@
     - `LegacyTLSAdapter` 只挂载到具体站点 origin（如 `gtht.BASE`），参照 `orgs.py` 对 `TRUST_BASE` 的做法，避免挂载整条 `"https://"`。
     - `Accept` 等站点专用请求头按单次请求通过 `headers=...` 传入，不修改共享 `session.headers`。
 
-- [ ] **消除云端与本机 `config.toml` 配置分叉**
+- [x] **消除云端与本机 `config.toml` 配置分叉**（2026-12-02 已完成：新增 `--exclude-sources` 参数及 `setup-linux.sh --exclude-sources` 支持；待用户确认后同步更新云端 `config.toml` 与 `crontab`）
   - **涉及文件**：`tender_alert/__main__.py`、`deploy/setup-linux.sh`、`deploy/DEPLOY.md`
   - **现状问题**：当前云端需要手工从 `config.toml` 删除 `ccgp`，本机通过 `--sources ccgp --quiet-empty` 运行。以后本地修改关键词或排除词并同步到云端时，`git pull` 容易在 `config.toml` 上冲突。
   - **改进方案**：新增 `--exclude-sources` CLI 参数（或支持不进 git 的 `config.local.toml` 局部覆盖），云端和本机共用同一份 `config.toml`，云端 `crontab` 改为 `./run.sh --exclude-sources ccgp`（或读取本地覆盖）。

@@ -1,14 +1,33 @@
 #!/usr/bin/env bash
 # Ubuntu / Debian 云服务器一键初始化脚本（阿里云 ECS / 腾讯云轻量均适用）
 # 用法：
-#   bash deploy/setup-linux.sh                 # 初始化环境、装依赖与无头 Chromium、跑单元测试
-#   bash deploy/setup-linux.sh --install-cron  # 同时写入每天 10:00 / 15:00 / 22:00 的 crontab 定时任务
+#   bash deploy/setup-linux.sh                                   # 初始化环境、装依赖与无头 Chromium、跑单元测试
+#   bash deploy/setup-linux.sh --install-cron                    # 同时写入每天 10:00 / 15:00 / 22:00 的 crontab 定时任务
+#   bash deploy/setup-linux.sh --install-cron --exclude-sources ccgp  # 定时任务排除特定来源（免改 config.toml）
 set -euo pipefail
 
 INSTALL_CRON=0
-if [[ "${1:-}" == "--install-cron" ]]; then
-  INSTALL_CRON=1
-fi
+EXCLUDE_SOURCES=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install-cron)
+      INSTALL_CRON=1
+      shift
+      ;;
+    --exclude-sources)
+      if [[ $# -lt 2 ]]; then
+        echo "错误：--exclude-sources 需要指定来源名称，例如 --exclude-sources ccgp" >&2
+        exit 2
+      fi
+      EXCLUDE_SOURCES="$2"
+      shift 2
+      ;;
+    *)
+      echo "未知参数：$1" >&2
+      exit 2
+      ;;
+  esac
+done
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_DIR"
@@ -54,7 +73,11 @@ TZ=Asia/Shanghai "$PROJECT_DIR/.venv/bin/python" -m unittest discover -s tests
 if [[ "$INSTALL_CRON" -eq 1 ]]; then
   echo "==> 5. 注册每天 10:00、15:00、22:00 的 crontab 定时任务（单次最长 45 分钟）"
   MARKER="# tender-alert-managed"
-  CRON_CMD="0 10,15,22 * * * TZ=Asia/Shanghai /usr/bin/timeout 45m $PROJECT_DIR/run.sh >> $PROJECT_DIR/logs/cron.log 2>&1 $MARKER"
+  RUN_ARGS=""
+  if [[ -n "$EXCLUDE_SOURCES" ]]; then
+    RUN_ARGS=" --exclude-sources $EXCLUDE_SOURCES"
+  fi
+  CRON_CMD="0 10,15,22 * * * TZ=Asia/Shanghai /usr/bin/timeout 45m $PROJECT_DIR/run.sh$RUN_ARGS >> $PROJECT_DIR/logs/cron.log 2>&1 $MARKER"
   mkdir -p "$PROJECT_DIR/logs"
   EXISTING="$(crontab -l 2>/dev/null || true)"
   FILTERED="$(printf '%s\n' "$EXISTING" | grep -v "$MARKER" || true)"

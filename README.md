@@ -73,6 +73,7 @@ Copy-Item .env.example .env
 .\run.ps1 --dry-run          # 只生成邮件预览，不发送，也不改动数据库（随便试）
 .\run.ps1 --days 7           # 临时把回看范围改成 7 天（默认 30 天，在 config.toml 里改）
 .\run.ps1 --sources ccgp     # 只跑某个来源，多个用空格或逗号分隔
+.\run.ps1 --exclude-sources ccgp  # 跳过指定来源（免改 config.toml）
 .\run.ps1 -v                 # 显示详细日志，包括被筛掉的公告标题（调关键词时用）
 ```
 

@@ -56,6 +56,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="tender_alert", description="上海保险招标提醒")
     p.add_argument("--dry-run", action="store_true", help="只生成邮件预览，不发送，也不改动数据库")
     p.add_argument("--sources", nargs="+", help="只跑指定来源，空格或逗号分隔，如 zfcg_sh ccgp")
+    p.add_argument("--exclude-sources", nargs="+", help="排除指定来源，空格或逗号分隔，如 ccgp（云端可借此免改 config.toml）")
     p.add_argument("--quiet-empty", action="store_true", help="本次既无新命中公告也无来源异常告警时，不发空报告邮件（仍写日志与存档）")
     p.add_argument("--days", type=int, help="临时覆盖 config.toml 里的 lookback_days")
     p.add_argument("--test-mail", action="store_true", help="发一封测试邮件，检查邮箱配置")
@@ -130,6 +131,19 @@ def already_done_today(key: str, cfg, store: Store, args: argparse.Namespace, to
     return store.last_success_date(key) == today
 
 
+def _split_source_args(values: list[str] | None) -> list[str]:
+    if not values:
+        return []
+    return [k.strip() for v in values for k in v.split(",") if k.strip()]
+
+
+def resolve_sources(cfg_sources: list[str], include: list[str] | None = None,
+                    exclude: list[str] | None = None) -> list[str]:
+    base = list(dict.fromkeys(_split_source_args(include))) if include else list(cfg_sources)
+    excluded = set(_split_source_args(exclude))
+    return [k for k in base if k not in excluded]
+
+
 def run(args: argparse.Namespace) -> int:
     cfg = load_config()
     mail = load_mail_settings()
@@ -153,7 +167,7 @@ def run(args: argparse.Namespace) -> int:
         log.error("--record 只能和 --dry-run 一起用，免得录样本时改动数据库或发信")
         return 2
 
-    keys = [k for v in args.sources for k in v.split(",") if k] if args.sources else cfg.sources
+    keys = resolve_sources(cfg.sources, args.sources, getattr(args, "exclude_sources", None))
     today = date.today()
     since = today - timedelta(days=cfg.lookback_days)
     store = Store(DB_PATH, scratch=args.dry_run)

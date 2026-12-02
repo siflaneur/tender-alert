@@ -519,5 +519,24 @@ class QuietEmptyTest(unittest.TestCase):
         mock_send.assert_called_once()
 
 
+class ResolveSourcesTest(unittest.TestCase):
+    def test_resolve_sources_supports_include_and_exclude(self):
+        import sys
+        from tender_alert.__main__ import parse_args, resolve_sources
+
+        cfg_sources = ["zfcg_sh", "shggzy_zhcg", "ccgp", "edu"]
+        self.assertEqual(resolve_sources(cfg_sources), cfg_sources)
+        self.assertEqual(resolve_sources(cfg_sources, exclude=["ccgp"]), ["zfcg_sh", "shggzy_zhcg", "edu"])
+        self.assertEqual(resolve_sources(cfg_sources, exclude=["ccgp,edu"]), ["zfcg_sh", "shggzy_zhcg"])
+        self.assertEqual(
+            resolve_sources(cfg_sources, include=["zfcg_sh,ccgp", "edu"], exclude=["ccgp"]),
+            ["zfcg_sh", "edu"],
+        )
+
+        with mock.patch.object(sys, "argv", ["tender_alert", "--exclude-sources", "ccgp", "edu,orgs"]):
+            args = parse_args()
+        self.assertEqual(args.exclude_sources, ["ccgp", "edu,orgs"])
+
+
 if __name__ == "__main__":
     unittest.main()
