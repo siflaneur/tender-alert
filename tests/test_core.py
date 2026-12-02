@@ -600,5 +600,90 @@ class TimezoneCstTest(unittest.TestCase):
             self.assertIn("已截止", html_expired)
 
 
+class ConcurrentFetchTest(unittest.TestCase):
+    def test_multi_sources_run_concurrently_and_keep_priority_and_serial_record(self):
+        import threading
+        from argparse import Namespace
+        from dataclasses import replace
+        import tender_alert.__main__ as m
+
+        today_str = today_cst().isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "t.db"
+            cfg = replace(CFG, sources=["zfcg_sh", "ccgp"], archive=False)
+            mail = MailSettings("", 465, "", "", [])
+
+            entered = threading.Barrier(2, timeout=0.5)
+            order = []
+
+            class ModA:
+                NAME = "主来源"
+                REGION_SCOPED = True
+                STATEFUL = False
+
+                @staticmethod
+                def fetch(session, c, since):
+                    entered.wait()
+                    order.append("A")
+                    return [notice("某单位车辆保险公开招标公告", source="zfcg_sh", sid="a1", day=today_str)]
+
+            class ModB:
+                NAME = "转载来源"
+                REGION_SCOPED = True
+                STATEFUL = False
+
+                @staticmethod
+                def fetch(session, c, since):
+                    entered.wait()
+                    order.append("B")
+                    return [notice("某单位车辆保险公开招标公告", source="ccgp", sid="b1", day=today_str)]
+
+            mods = {"zfcg_sh": ModA, "ccgp": ModB}
+            args = Namespace(
+                dry_run=False, sources=None, exclude_sources=None, quiet_empty=False,
+                days=None, test_mail=False, export_json=False, export_archive=False,
+                record=False, verbose=False,
+            )
+            with (
+                mock.patch.object(m, "DB_PATH", db_path),
+                mock.patch.object(m, "load_config", return_value=cfg),
+                mock.patch.object(m, "load_mail_settings", return_value=mail),
+                mock.patch.object(m, "wait_for_network", return_value=True),
+                mock.patch.object(m, "load_source", side_effect=lambda k: mods[k]),
+                mock.patch.object(m, "enrich_pending", side_effect=lambda rows, *a: rows),
+                mock.patch.object(m, "write_preview", return_value=Path(tmp) / "p.html"),
+            ):
+                code = m.run(args)
+            self.assertEqual(code, 0)
+            self.assertEqual(set(order), {"A", "B"})  # 两个来源通过了同一 Barrier，证明真实并发
+
+            st = Store(db_path)
+            try:
+                rows = st.db.execute("SELECT source, duplicate_of FROM notices ORDER BY source DESC").fetchall()
+                by_src = {r["source"]: r["duplicate_of"] for r in rows}
+                self.assertIsNone(by_src["zfcg_sh"])  # 高优先级来源为主记录
+                self.assertEqual(by_src["ccgp"], "zfcg_sh:a1")
+            finally:
+                st.db.close()
+
+            # --record 模式保持串行，不启线程池
+            rec_args = Namespace(**{**vars(args), "dry_run": True, "record": True})
+            with (
+                mock.patch.object(m, "DB_PATH", db_path),
+                mock.patch.object(m, "load_config", return_value=cfg),
+                mock.patch.object(m, "load_mail_settings", return_value=mail),
+                mock.patch.object(m, "wait_for_network", return_value=True),
+                mock.patch.object(m, "load_source", side_effect=lambda k: mods[k]),
+                mock.patch.object(m, "ThreadPoolExecutor") as mock_pool,
+                mock.patch.object(m, "write_preview", return_value=Path(tmp) / "p2.html"),
+            ):
+                entered.reset()
+                # 串行模式下如果用 barrier 会超时，改为非 barrier 顺序校验
+                ModA.fetch = staticmethod(lambda s, c, since: [])
+                ModB.fetch = staticmethod(lambda s, c, since: [])
+                m.run(rec_args)
+                mock_pool.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

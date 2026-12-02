@@ -75,6 +75,51 @@ class PoliteSessionThrottleTest(unittest.TestCase):
         s._slow_down("slow.example")
         self.assertEqual(s._slow["slow.example"], 12.0)
 
+    def test_fork_shares_host_lock_across_threads(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        s = http.PoliteSession(interval=0)
+        active = {"same": 0, "peak_same": 0, "diff_started": 0}
+        both_diff = threading.Event()
+        guard = threading.Lock()
+
+        def fake_request(_self, method, url, **kwargs):
+            if "same.example" in url:
+                with guard:
+                    active["same"] += 1
+                    active["peak_same"] = max(active["peak_same"], active["same"])
+                http.time.sleep(0.03)
+                with guard:
+                    active["same"] -= 1
+            else:
+                with guard:
+                    active["diff_started"] += 1
+                    if active["diff_started"] == 2:
+                        both_diff.set()
+                both_diff.wait(timeout=0.5)
+            return response(200)
+
+        with mock.patch.object(requests.Session, "request", fake_request), \
+                ThreadPoolExecutor(max_workers=4) as pool:
+            def hit(url):
+                w = s.fork()
+                try:
+                    return w.get(url).status_code
+                finally:
+                    w.close()
+
+            codes = list(pool.map(hit, [
+                "https://same.example/1",
+                "https://same.example/2",
+                "https://diff1.example/a",
+                "https://diff2.example/b",
+            ]))
+        self.assertEqual(codes, [200, 200, 200, 200])
+        self.assertEqual(active["peak_same"], 1)  # 同域名串行互斥
+        self.assertTrue(both_diff.is_set())  # 不同域名真正并发
+        s.close()
+
 
 if __name__ == "__main__":
     unittest.main()

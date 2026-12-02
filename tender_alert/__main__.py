@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import copy
 import logging
@@ -32,6 +33,7 @@ FIXTURE_DIR = ROOT / "tests" / "fixtures"
 LOG_MAX_BYTES = 5 * 1024 * 1024  # 单个日志最多 5MB，自动轮转保留最近 3 份
 LOG_BACKUP_COUNT = 3
 MAX_PREVIEWS = 20  # previews/ 最多保留最近 20 个网页预览
+FETCH_WORKERS = 5  # 跨域名并发抓取来源的线程池上限
 
 
 def setup_logging(verbose: bool, no_stdout: bool = False) -> None:
@@ -185,9 +187,12 @@ def run(args: argparse.Namespace) -> int:
 
 def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today: date, since: date, store: Store) -> int:
     source_names: dict[str, str] = {}
-
     report: list[dict] = []  # 每个来源本次的运行情况，附在邮件末尾
     robots = RobotsGuard(ROOT / "data" / "robots_cache.json")  # 所有请求都先过 robots.txt 检查
+
+    # 1) 在主线程完成 SQLite 读取与任务准备（保持各来源原始优先级顺序）
+    plan: list[tuple[str, str, object]] = []
+    fetch_tasks: list[tuple] = []
     for key in keys:
         if already_done_today(key, cfg, store, args, today):
             try:
@@ -195,41 +200,81 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
             except ImportError:
                 source_names[key] = key
             log.info("%s：每天一次的来源，今天已经抓过，跳过", source_names[key])
-            report.append({"name": source_names[key], "skipped": True})
+            plan.append(("skipped", key, None))
             continue
-        session = PoliteSession(interval=cfg.request_interval, robots=robots)
         state = store.get_state(key)
-        if args.record:
-            session.recorder = Recorder()
-            state_before = copy.deepcopy(state)  # 回放时要用抓取前的状态
+        state_before = copy.deepcopy(state) if args.record else None
         try:
             module = load_source(key)
-            source_names[key] = module.NAME
-            src_since = since
-            if cfg.archive and getattr(module, "INCREMENTAL", False):
-                # 抓全量列表的来源每次只从上次成功的前一天抓起：更早的已经存档、也做过保险筛选
-                last = store.last_success_date(key)
-                if last and last - timedelta(days=1) > since:
-                    src_since = last - timedelta(days=1)
+        except Exception as e:
+            plan.append(("load_error", key, e))
+            continue
+        source_names[key] = module.NAME
+        src_since = since
+        if cfg.archive and getattr(module, "INCREMENTAL", False):
+            # 抓全量列表的来源每次只从上次成功的前一天抓起：更早的已经存档、也做过保险筛选
+            last = store.last_success_date(key)
+            if last and last - timedelta(days=1) > since:
+                src_since = last - timedelta(days=1)
+        task = (key, module, src_since, state, state_before)
+        fetch_tasks.append(task)
+        plan.append(("fetch", key, None))
+
+    # 2) 网络抓取：--record 录制或单来源时顺序执行；多来源实跑时跨域名并发抓取
+    def _fetch_one(task: tuple):
+        key, module, src_since, state, state_before = task
+        session = PoliteSession(interval=cfg.request_interval, robots=robots)
+        if args.record:
+            session.recorder = Recorder()
+        try:
             if getattr(module, "STATEFUL", False):
                 notices = module.fetch(session, cfg, src_since, state, dry_run=args.dry_run)
             else:
                 notices = module.fetch(session, cfg, src_since)
+            recorded = list(session.recorder.responses) if session.recorder else []
+            sub_health = dict(getattr(session, "sub_health", {}))
+            return key, module, src_since, state, state_before, notices, sub_health, recorded, None
         except Exception as e:
-            failures = store.record_failure(key, f"{type(e).__name__}: {e}")
-            log.exception("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures)
-            report.append({"name": source_names.get(key, key), "error": f"{type(e).__name__}: {e}"[:120],
+            return key, module, src_since, state, state_before, None, {}, [], e
+        finally:
+            session.close()
+
+    if len(fetch_tasks) > 1 and not args.record:
+        with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(fetch_tasks))) as pool:
+            fetched_map = {res[0]: res for res in pool.map(_fetch_one, fetch_tasks)}
+    else:
+        fetched_map = {res[0]: res for res in (_fetch_one(t) for t in fetch_tasks)}
+
+    # 3) 回到主线程按原始来源顺序写入数据库，保证去重主来源判定稳定
+    for kind, key, load_err in plan:
+        if kind == "skipped":
+            report.append({"name": source_names[key], "skipped": True})
+            continue
+        if kind == "load_error":
+            failures = store.record_failure(key, f"{type(load_err).__name__}: {load_err}")
+            log.error("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures, exc_info=load_err)
+            report.append({"name": source_names.get(key, key), "error": f"{type(load_err).__name__}: {load_err}"[:120],
                            "failures": failures})
             continue
-        if args.record and session.recorder.responses:
-            session.recorder.save(FIXTURE_DIR / f"{key}.json.gz", source=key, since=src_since.isoformat(),
-                                  archive=cfg.archive, state=state_before)
-            log.info("%s：已录下 %d 个响应做测试样本", module.NAME, len(session.recorder.responses))
+
+        _, module, src_since, state, state_before, notices, sub_health, recorded, err = fetched_map[key]
+        if err is not None:
+            failures = store.record_failure(key, f"{type(err).__name__}: {err}")
+            log.error("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures, exc_info=err)
+            report.append({"name": source_names.get(key, key), "error": f"{type(err).__name__}: {err}"[:120],
+                           "failures": failures})
+            continue
+        if args.record and recorded:
+            rec = Recorder()
+            rec.responses = recorded
+            rec.save(FIXTURE_DIR / f"{key}.json.gz", source=key, since=src_since.isoformat(),
+                     archive=cfg.archive, state=state_before)
+            log.info("%s：已录下 %d 个响应做测试样本", module.NAME, len(recorded))
 
         new = archived = 0
         with store.batch():
             store.record_success(key)
-            for sub_key, (sub_label, sub_err) in getattr(session, "sub_health", {}).items():
+            for sub_key, (sub_label, sub_err) in sub_health.items():
                 source_names[sub_key] = f"{module.NAME} · {sub_label}"
                 if sub_err is None:
                     store.record_success(sub_key)

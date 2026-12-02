@@ -12,7 +12,9 @@
 
 import json
 import logging
+import os
 import re
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -93,6 +95,16 @@ class RobotsGuard:
         except (OSError, ValueError):
             self.cache = {}
         self._unreachable: set[str] = set()  # 本次运行取不到 robots.txt 的网站，不重复取、不写进缓存
+        self._lock = threading.Lock()
+        self._origin_locks: dict[str, threading.Lock] = {}
+
+    def _origin_lock(self, origin: str) -> threading.Lock:
+        with self._lock:
+            lock = self._origin_locks.get(origin)
+            if lock is None:
+                lock = threading.Lock()
+                self._origin_locks[origin] = lock
+            return lock
 
     def check(self, session: requests.Session, url: str) -> None:
         """url 被 robots.txt 禁止时抛 RobotsDisallowed。session 用来取 robots.txt（带上来源的 TLS 设置）。"""
@@ -107,34 +119,44 @@ class RobotsGuard:
             raise RobotsDisallowed(f"{origin}/robots.txt 禁止抓取 {path}（规则 Disallow: {rule}），请求没有发出")
 
     def _rules(self, session: requests.Session, origin: str) -> list[tuple[bool, str]]:
-        if origin in self._unreachable:
-            return []
-        entry = self.cache.get(origin)
-        if entry and datetime.fromisoformat(entry["fetched"]) > now_cst().replace(tzinfo=None) - timedelta(days=CACHE_DAYS):
-            return [tuple(r) for r in entry["rules"]]
-        try:
-            # 直接用 requests 的原始方法，不经过 PoliteSession 的检查和重试
-            resp = requests.Session.request(session, "GET", origin + "/robots.txt", timeout=10)
-        except requests.RequestException as e:
-            log.warning("取不到 %s/robots.txt（%s），本次放行", origin, type(e).__name__)
-            self._unreachable.add(origin)
-            return []
-        finally:
-            if hasattr(session, "_last"):  # 算作对这个网站的一次请求，后面的正式请求照样要隔开
-                session._last[urlsplit(origin).netloc] = time.monotonic()
-        if resp.status_code >= 500:
-            log.warning("%s/robots.txt 返回 %d，本次放行", origin, resp.status_code)
-            self._unreachable.add(origin)
-            return []
-        resp.encoding = resp.encoding or "utf-8"
-        rules = parse(resp.text) if resp.status_code < 400 and _looks_like_rules(resp) else []
-        self.cache[origin] = {"fetched": iso_now_cst(), "rules": rules}
-        self._save()
-        return rules
+        cutoff = now_cst().replace(tzinfo=None) - timedelta(days=CACHE_DAYS)
+        with self._origin_lock(origin):
+            with self._lock:
+                if origin in self._unreachable:
+                    return []
+                entry = self.cache.get(origin)
+                if entry and datetime.fromisoformat(entry["fetched"]) > cutoff:
+                    return [tuple(r) for r in entry["rules"]]
+            try:
+                # 直接用 requests 的原始方法，不经过 PoliteSession 的检查和重试
+                resp = requests.Session.request(session, "GET", origin + "/robots.txt", timeout=10)
+            except requests.RequestException as e:
+                log.warning("取不到 %s/robots.txt（%s），本次放行", origin, type(e).__name__)
+                with self._lock:
+                    self._unreachable.add(origin)
+                return []
+            finally:
+                if hasattr(session, "mark_requested"):
+                    session.mark_requested(urlsplit(origin).netloc)
+                elif hasattr(session, "_last"):  # 算作对这个网站的一次请求，后面的正式请求照样要隔开
+                    session._last[urlsplit(origin).netloc] = time.monotonic()
+            if resp.status_code >= 500:
+                log.warning("%s/robots.txt 返回 %d，本次放行", origin, resp.status_code)
+                with self._lock:
+                    self._unreachable.add(origin)
+                return []
+            resp.encoding = resp.encoding or "utf-8"
+            rules = parse(resp.text) if resp.status_code < 400 and _looks_like_rules(resp) else []
+            with self._lock:
+                self.cache[origin] = {"fetched": iso_now_cst(), "rules": rules}
+                self._save()
+            return rules
 
     def _save(self) -> None:
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self.cache_path.write_text(json.dumps(self.cache, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp = self.cache_path.with_name(f"{self.cache_path.name}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(self.cache, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, self.cache_path)
         except OSError as e:
             log.warning("保存 robots.txt 缓存失败：%s", e)

@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -70,6 +71,8 @@ class PoliteSession(requests.Session):
         self.interval = interval
         self.retries = retries
         self.timeout = timeout
+        self._lock = threading.Lock()
+        self._host_locks: dict[str, threading.Lock] = {}
         self._last: dict[str, float] = {}
         self._host_intervals: dict[str, float] = {}  # 按域名单独要求的最小请求间隔
         self._slow: dict[str, float] = {}  # 被限流后对各网站放慢到的间隔
@@ -78,19 +81,49 @@ class PoliteSession(requests.Session):
             "Accept-Language": "zh-CN,zh;q=0.9",
         })
 
+    def fork(self) -> "PoliteSession":
+        """创建共享限速状态与 robots 缓存、但独立持有连接池和 Cookie 的子 Session（供多线程并发抓取）。"""
+        child = PoliteSession(
+            interval=self.interval,
+            retries=self.retries,
+            timeout=self.timeout,
+            robots=self.robots,
+        )
+        child.headers.update(self.headers)
+        child._lock = self._lock
+        child._host_locks = self._host_locks
+        child._last = self._last
+        child._host_intervals = self._host_intervals
+        child._slow = self._slow
+        return child
+
+    def _host_lock(self, host: str) -> threading.Lock:
+        with self._lock:
+            lock = self._host_locks.get(host)
+            if lock is None:
+                lock = threading.Lock()
+                self._host_locks[host] = lock
+            return lock
+
+    def mark_requested(self, host: str) -> None:
+        with self._lock:
+            self._last[host] = time.monotonic()
+
     def set_host_interval(self, host: str, seconds: float) -> None:
         """单独提高某个域名的最小请求间隔，不影响同 Session 里的其他站点。"""
         if "://" in host:
             host = urlsplit(host).netloc
         if host:
-            self._host_intervals[host] = max(self._host_intervals.get(host, 0.0), float(seconds))
+            with self._lock:
+                self._host_intervals[host] = max(self._host_intervals.get(host, 0.0), float(seconds))
 
     def _slow_down(self, host: str) -> None:
-        base = max(self.interval, self._host_intervals.get(host, 0.0))
-        slower = min(max(base, self._slow.get(host, 0.0)) * 2, MAX_INTERVAL)
-        if slower > self._slow.get(host, 0.0):
-            self._slow[host] = slower
-            log.warning("%s 在限流，本次运行对它的请求间隔放慢到 %.0f 秒", host, slower)
+        with self._lock:
+            base = max(self.interval, self._host_intervals.get(host, 0.0))
+            slower = min(max(base, self._slow.get(host, 0.0)) * 2, MAX_INTERVAL)
+            if slower > self._slow.get(host, 0.0):
+                self._slow[host] = slower
+                log.warning("%s 在限流，本次运行对它的请求间隔放慢到 %.0f 秒", host, slower)
 
     def request(self, method, url, **kwargs):
         kwargs.setdefault("timeout", self.timeout)
@@ -98,37 +131,41 @@ class PoliteSession(requests.Session):
         if self.robots is not None:
             self.robots.check(self, full)
         host = urlsplit(url).netloc
-        for attempt in range(self.retries + 1):
-            interval = max(self.interval, self._host_intervals.get(host, 0.0), self._slow.get(host, 0.0))
-            wait = self._last.get(host, 0) + interval - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            backoff = 5 * (attempt + 1)
-            try:
-                resp = super().request(method, url, **kwargs)
-            except (requests.ConnectionError, requests.Timeout) as e:
-                err = e
-            else:
-                if resp.status_code in (429, 503):
-                    self._slow_down(host)
-                    asked = _retry_after(resp)
-                    if asked is not None and asked > MAX_RETRY_AFTER:
-                        raise requests.HTTPError(
-                            f"HTTP {resp.status_code}，网站要求 {asked:.0f} 秒后再来，本次放弃", response=resp)
-                    backoff = asked if asked is not None else 10 * (attempt + 1)
-                    err = requests.HTTPError(f"HTTP {resp.status_code}", response=resp)
-                elif resp.status_code < 500:
-                    if self.recorder is not None:
-                        self.recorder.add(method, full, resp)
-                    return resp
+        with self._host_lock(host):
+            for attempt in range(self.retries + 1):
+                with self._lock:
+                    interval = max(self.interval, self._host_intervals.get(host, 0.0), self._slow.get(host, 0.0))
+                    last = self._last.get(host, 0)
+                wait = last + interval - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                backoff = 5 * (attempt + 1)
+                try:
+                    resp = super().request(method, url, **kwargs)
+                except (requests.ConnectionError, requests.Timeout) as e:
+                    err = e
                 else:
-                    err = requests.HTTPError(f"HTTP {resp.status_code}", response=resp)
-            finally:
-                self._last[host] = time.monotonic()
-            if attempt < self.retries:
-                log.warning("请求失败，%.0f 秒后重试：%s %s（%s）", backoff, method, url, err)
-                time.sleep(backoff)
-        raise err
+                    if resp.status_code in (429, 503):
+                        self._slow_down(host)
+                        asked = _retry_after(resp)
+                        if asked is not None and asked > MAX_RETRY_AFTER:
+                            raise requests.HTTPError(
+                                f"HTTP {resp.status_code}，网站要求 {asked:.0f} 秒后再来，本次放弃", response=resp)
+                        backoff = asked if asked is not None else 10 * (attempt + 1)
+                        err = requests.HTTPError(f"HTTP {resp.status_code}", response=resp)
+                    elif resp.status_code < 500:
+                        if self.recorder is not None:
+                            with self._lock:
+                                self.recorder.add(method, full, resp)
+                        return resp
+                    else:
+                        err = requests.HTTPError(f"HTTP {resp.status_code}", response=resp)
+                finally:
+                    self.mark_requested(host)
+                if attempt < self.retries:
+                    log.warning("请求失败，%.0f 秒后重试：%s %s（%s）", backoff, method, url, err)
+                    time.sleep(backoff)
+            raise err
 
 
 def set_host_interval(session, host: str, seconds: float) -> None:

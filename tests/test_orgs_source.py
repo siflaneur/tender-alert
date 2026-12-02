@@ -234,6 +234,38 @@ class ParserTitleTest(unittest.TestCase):
         self.assertLess(len(items), 50)
         self.assertEqual(sub_source_id("unionpay", "https://supplier.unionpay.com/a?id=1"), "unionpay:/a?id=1")
 
+    def test_run_sub_sources_uses_concurrent_forked_sessions_for_live_polite_session(self):
+        import threading
+        from tender_alert.http import PoliteSession
+        from tender_alert.models import Notice
+        from tender_alert.sources._common import run_sub_sources
+
+        session = PoliteSession(interval=0)
+        barrier = threading.Barrier(2, timeout=0.5)
+        seen_sessions = []
+
+        def job_ok(ws, sid):
+            seen_sessions.append(ws)
+            barrier.wait()
+            return [Notice(source="orgs", source_id=sid, title="标题", url="https://e/1",
+                           publish_date="2026-11-18", purchaser="单位", region="上海", kind="other")]
+
+        def job_fail(ws):
+            raise RuntimeError("sub boom")
+
+        jobs = [("a", "甲单位", job_ok, ("a:1",)), ("b", "乙单位", job_ok, ("b:1",)), ("c", "丙单位", job_fail, ())]
+        # 1/3 失败时整体抛错；改用 4 个里 1 个失败验证隔离与并发
+        jobs.append(("d", "丁单位", lambda ws: [], ()))
+        with self.assertLogs(orgs.log, "WARNING"):
+            notices = run_sub_sources("orgs", session, jobs, SINCE, orgs.log)
+        self.assertEqual({n.source_id for n in notices}, {"a:1", "b:1"})
+        self.assertEqual(len(seen_sessions), 2)
+        self.assertIsNot(seen_sessions[0], session)
+        self.assertIsNot(seen_sessions[0], seen_sessions[1])
+        self.assertIsNotNone(session.sub_health["orgs:c"][1])
+        self.assertIsNone(session.sub_health["orgs:a"][1])
+        session.close()
+
 
 if __name__ == "__main__":
     unittest.main()

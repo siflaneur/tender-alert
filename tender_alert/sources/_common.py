@@ -1,5 +1,6 @@
 """各来源与往年核查共用的网页解码、HTML 列表解析、多子站调度及地区过滤工具。"""
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import re
 import ssl
@@ -9,6 +10,7 @@ from urllib.parse import urljoin, urlsplit
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 
+from ..http import PoliteSession
 from ..models import Notice
 
 # 外地省市和大区名。不含「华东」（上海属于华东）
@@ -190,18 +192,46 @@ def sub_source_id(key: str, url: str) -> str:
     return f"{key}:{parts.path}{'?' + parts.query if parts.query else ''}"
 
 
+SUB_SOURCE_WORKERS = 5
+
+
 def run_sub_sources(source: str, session, jobs: list[tuple], since: date,
                     logger: logging.Logger, unit_noun: str = "个单位") -> list[Notice]:
-    """逐个执行多子站来源（edu / orgs）的任务，独立记录子健康状态并在失败达 1/3 时整体报错。"""
+    """执行多子站来源（edu / orgs）的任务，独立记录子健康状态并在失败达 1/3 时整体报错。
+
+    实网抓取且非录制模式时按独立子站线程并发（共享 PoliteSession 的按域名限速器）；
+    测试 FakeSession/ReplaySession 或 --record 模式保持顺序执行以确保回放确定性。
+    """
+    concurrent = (
+        isinstance(session, PoliteSession)
+        and getattr(session, "recorder", None) is None
+        and len(jobs) > 1
+    )
+
+    def _run_one(job: tuple):
+        sub_key, label, func, args = job
+        worker = session.fork() if concurrent else session
+        try:
+            return sub_key, label, func(worker, *args), None
+        except Exception as e:
+            return sub_key, label, None, e
+        finally:
+            if concurrent:
+                worker.close()
+
+    if concurrent:
+        with ThreadPoolExecutor(max_workers=min(SUB_SOURCE_WORKERS, len(jobs))) as pool:
+            results = list(pool.map(_run_one, jobs))
+    else:
+        results = [_run_one(job) for job in jobs]
+
     found: dict[str, Notice] = {}
     failed: list[str] = []
     sub_health: dict[str, tuple[str, str | None]] = {}
     since_str = since.isoformat()
-    for sub_key, label, func, args in jobs:
-        try:
-            batch = func(session, *args)
-        except Exception as e:
-            err = f"{type(e).__name__}: {str(e)[:200]}"
+    for sub_key, label, batch, err_obj in results:
+        if err_obj is not None:
+            err = f"{type(err_obj).__name__}: {str(err_obj)[:200]}"
             logger.warning("%s 抓取失败：%s", label, err[:140])
             failed.append(label)
             sub_health[f"{source}:{sub_key}"] = (label, err)
