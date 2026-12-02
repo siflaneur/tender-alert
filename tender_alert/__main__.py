@@ -3,6 +3,7 @@ import contextlib
 import copy
 import logging
 import os
+import re
 import sys
 from datetime import date, timedelta
 from logging.handlers import RotatingFileHandler
@@ -69,12 +70,16 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+_AUTO_PREVIEW_RE = re.compile(r"^\d{8}-\d{6}\.html$")
+
+
 def write_preview(subject: str, html: str, preview_dir: Path | None = None) -> Path:
     out_dir = preview_dir or (ROOT / "previews")
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{now_cst():%Y%m%d-%H%M%S}.html"
     path.write_text(f"<html><head><meta charset='utf-8'><title>{subject}</title></head><body>{html}</body></html>", encoding="utf-8")
-    old = sorted(out_dir.glob("*.html"), key=lambda p: (p.stat().st_mtime, p.name))[:-MAX_PREVIEWS]
+    auto_files = [p for p in out_dir.iterdir() if p.is_file() and _AUTO_PREVIEW_RE.match(p.name)]
+    old = sorted(auto_files, key=lambda p: (p.stat().st_mtime, p.name))[:-MAX_PREVIEWS]
     for p in old:
         p.unlink(missing_ok=True)
     return path

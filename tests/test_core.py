@@ -443,12 +443,18 @@ class RuntimeGuardTest(unittest.TestCase):
         from tender_alert.__main__ import MAX_PREVIEWS, write_preview
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
+            manual1 = out / "2026-11-本月项目往年核查.html"
+            manual2 = out / "prior-preview-20261118.html"
+            manual1.write_text("manual1", encoding="utf-8")
+            manual2.write_text("manual2", encoding="utf-8")
             for i in range(MAX_PREVIEWS + 5):
                 (out / f"20261118-1000{i:02d}.html").write_text("old", encoding="utf-8")
             latest = write_preview("测试主题", "<p>正文</p>", preview_dir=out)
             remaining = list(out.glob("*.html"))
-            self.assertEqual(len(remaining), MAX_PREVIEWS)
+            self.assertEqual(len(remaining), MAX_PREVIEWS + 2)
             self.assertIn(latest, remaining)
+            self.assertIn(manual1, remaining)
+            self.assertIn(manual2, remaining)
 
 
 class QuietEmptyTest(unittest.TestCase):

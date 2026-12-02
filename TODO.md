@@ -39,7 +39,7 @@
   - **现状问题**：`setup-linux.sh` 的 cron 命令将 stdout/stderr 全量追加到 `logs/cron.log`，同时 `__main__.py` 在有 stdout 时既写 5MB 轮转的 `logs/tender-alert.log` 又输出到 stdout，导致同一份日志双写且 `cron.log` 无限增长。
   - **改进方案**：cron 重定向改为仅保留 stderr（如 `>/dev/null 2>> logs/cron.log`），或为 CLI 增加 `--no-stdout` 参数，避免重复写入与长期占盘。
 
-- [ ] **保护 `previews/` 中手工生成的 HTML 报告不被自动清理**
+- [x] **保护 `previews/` 中手工生成的 HTML 报告不被自动清理**（2026-12-02 已完成）
   - **涉及文件**：`tender_alert/__main__.py`（`write_preview`）
   - **现状问题**：`write_preview` 按 `out_dir.glob("*.html")` 保留最近 20 个，会把 `previews/2026-11-本月项目往年核查.html`、`previews/prior-preview-20261118.html` 等手工汇总/核查文件纳入清理范围。
   - **改进方案**：清理逻辑改为仅匹配自动生成的时间戳文件名（`YYYYMMDD-HHMMSS.html`），避免误删手工留存文件。
