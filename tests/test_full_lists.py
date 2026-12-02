@@ -128,8 +128,11 @@ class KeywordFreeListsTest(unittest.TestCase):
 
         session = type("S", (), {"interval": 0, "headers": {}})()
         state = {"central_last_ok": "2026-11-01"}
-        with mock.patch.object(ccgp, "_get", side_effect=fake_get), mock.patch.object(ccgp.time, "sleep"):
+        with mock.patch.object(ccgp, "_get", side_effect=fake_get), \
+                mock.patch.object(ccgp.time, "sleep"), \
+                self.assertLogs(ccgp.log, "WARNING") as logs:
             notices = ccgp.fetch(session, CFG, date(2026, 10, 15), state)
+        self.assertIn("限流", logs.output[0])
         self.assertEqual([n.title for n in notices], ["某局车辆保险采购公告"])
         # 中央单位全量搜索被限流时，不推进 central_last_ok，下次运行继续从上次成功处补抓
         self.assertEqual(state["central_last_ok"], "2026-11-01")

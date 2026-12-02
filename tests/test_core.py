@@ -526,8 +526,10 @@ class QuietEmptyTest(unittest.TestCase):
         mock_send.assert_called_once()
 
     def test_quiet_empty_still_sends_when_source_failure_reaches_threshold(self):
-        code, mock_send = self._run_with(fail_times=2, quiet_empty=True)
+        with self.assertLogs("tender_alert", "ERROR") as logs:
+            code, mock_send = self._run_with(fail_times=2, quiet_empty=True)
         self.assertEqual(code, 0)
+        self.assertIn("连续第 2 次", logs.output[0])
         mock_send.assert_called_once()
 
 

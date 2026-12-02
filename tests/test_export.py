@@ -56,8 +56,10 @@ class ExportTest(unittest.TestCase):
 
     def test_csv_locked_by_excel_does_not_fail_the_run(self):
         with mock.patch.object(cli, "DB_PATH", self.db), \
-                mock.patch.object(cli, "export_csv", side_effect=PermissionError("被占用")):
+                mock.patch.object(cli, "export_csv", side_effect=PermissionError("被占用")), \
+                self.assertLogs("tender_alert", "WARNING") as logs:
             cli.update_history_csv()  # 只记警告，不抛异常
+        self.assertIn("正被别的程序", logs.output[0])
 
     def test_no_database_yet_is_skipped(self):
         with mock.patch.object(cli, "DB_PATH", Path(self.tmp.name) / "none.db"), \

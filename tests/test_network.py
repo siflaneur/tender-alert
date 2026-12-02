@@ -34,7 +34,8 @@ class PoliteSessionThrottleTest(unittest.TestCase):
     def test_429_waits_retry_after_and_slows_down(self):
         s = http.PoliteSession(interval=2)
         with mock.patch.object(requests.Session, "request", side_effect=[response(429, **{"Retry-After": "7"}), response(200)]), \
-                mock.patch.object(http.time, "sleep") as sleep:
+                mock.patch.object(http.time, "sleep") as sleep, \
+                self.assertLogs(http.log, "WARNING"):
             self.assertEqual(s.get("https://example.com/a").status_code, 200)
         self.assertIn(mock.call(7.0), sleep.call_args_list)  # 照 Retry-After 等
         self.assertEqual(s._slow["example.com"], 4)  # 间隔从 2 秒加倍到 4 秒
@@ -42,20 +43,23 @@ class PoliteSessionThrottleTest(unittest.TestCase):
     def test_429_without_retry_after_backs_off(self):
         s = http.PoliteSession(interval=2)
         with mock.patch.object(requests.Session, "request", side_effect=[response(429), response(200)]), \
-                mock.patch.object(http.time, "sleep") as sleep:
+                mock.patch.object(http.time, "sleep") as sleep, \
+                self.assertLogs(http.log, "WARNING"):
             s.get("https://example.com/a")
         self.assertIn(mock.call(10), sleep.call_args_list)
 
     def test_retry_after_too_long_gives_up(self):
         s = http.PoliteSession(interval=2)
         with mock.patch.object(requests.Session, "request", return_value=response(429, **{"Retry-After": "3600"})), \
-                mock.patch.object(http.time, "sleep"):
+                mock.patch.object(http.time, "sleep"), \
+                self.assertLogs(http.log, "WARNING"):
             with self.assertRaises(requests.HTTPError):
                 s.get("https://example.com/a")
 
     def test_slow_down_is_capped(self):
         s = http.PoliteSession(interval=40)
-        s._slow_down("x")
+        with self.assertLogs(http.log, "WARNING"):
+            s._slow_down("x")
         s._slow_down("x")
         self.assertEqual(s._slow["x"], http.MAX_INTERVAL)
 
@@ -66,13 +70,14 @@ class PoliteSessionThrottleTest(unittest.TestCase):
         now = 100.0
         with mock.patch.object(requests.Session, "request", return_value=response(200)), \
                 mock.patch.object(http.time, "monotonic", side_effect=lambda: now), \
-                mock.patch.object(http.time, "sleep") as sleep:
+                mock.patch.object(http.time, "sleep") as sleep, \
+                self.assertLogs(http.log, "WARNING"):
             s._last["slow.example"] = 99.0
             s._last["fast.example"] = 99.0
             s.get("https://slow.example/a")
             s.get("https://fast.example/a")
-        self.assertEqual(sleep.call_args_list, [mock.call(5.0), mock.call(1.0)])
-        s._slow_down("slow.example")
+            self.assertEqual(sleep.call_args_list, [mock.call(5.0), mock.call(1.0)])
+            s._slow_down("slow.example")
         self.assertEqual(s._slow["slow.example"], 12.0)
 
     def test_fork_shares_host_lock_across_threads(self):

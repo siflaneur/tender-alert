@@ -68,7 +68,9 @@ class GuardTest(unittest.TestCase):
         self.check("https://b.example/anything", response(404, "not found"))
 
     def test_server_error_allows_but_does_not_cache(self):
-        self.check("https://c.example/x", response(503))
+        with self.assertLogs("tender_alert.robots", "WARNING") as logs:
+            self.check("https://c.example/x", response(503))
+        self.assertIn("503", logs.output[0])
         self.assertNotIn("https://c.example", self.guard.cache)
         req = self.check("https://c.example/y", response(503))
         req.assert_not_called()  # 同一次运行里不再重复取
