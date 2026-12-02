@@ -29,7 +29,7 @@ _ID_RE = re.compile(r"c_\d{8}_(\d+)\.shtml")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def _parse(html: str) -> list[Notice]:
+def parse_notices(html: str) -> list[Notice]:
     soup = BeautifulSoup(html, "lxml")
     notices = []
     for dd in soup.select("div.sse_list_1 dl dd"):
@@ -62,7 +62,7 @@ def fetch(session, cfg: Config, since: date) -> list[Notice]:
     resp = session.get(LIST_URL)
     resp.raise_for_status()
     resp.encoding = "utf-8"
-    notices = _parse(resp.text)
+    notices = parse_notices(resp.text)
     recent = [n for n in notices if n.publish_date >= since.isoformat()]
     if len(recent) == len(notices):
         log.warning("上交所采购门户第一页全是 %s 之后的公告，更早的可能没取到", since)

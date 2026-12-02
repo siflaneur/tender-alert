@@ -25,7 +25,11 @@ PAGE_SIZE = 30
 MAX_PAGES = 5
 
 
-def _search(session, flag: str, since: date, keyword: str | None) -> list[dict]:
+def prepare_session(session) -> None:
+    session.mount(BASE, LegacyTLSAdapter())
+
+
+def search_records(session, flag: str, since: date, keyword: str | None) -> list[dict]:
     rows: list[dict] = []
     for page in range(1, MAX_PAGES + 1):
         resp = session.get(API, params={
@@ -46,25 +50,29 @@ def _search(session, flag: str, since: date, keyword: str | None) -> list[dict]:
     return rows
 
 
+def to_notice(rec: dict, flag: str) -> Notice:
+    url = f"{BASE}/#/procurnotice?id={rec['id']}&projectId={rec.get('projectId') or ''}&noticeFlag=true"
+    return Notice(
+        source="gtht",
+        source_id=rec["id"],
+        title=(rec.get("title") or "").strip(),
+        url=url,
+        publish_date=rec.get("publishTime") or "",
+        purchaser="国泰海通证券",
+        region="上海",
+        kind="result" if flag == "02" else "other",  # 采购公告里再按标题细分
+    )
+
+
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    session.mount(BASE, LegacyTLSAdapter())
+    prepare_session(session)
     flags = ["01"] + (["02"] if "result" in cfg.fetch_kinds else [])
     notices = []
     for flag in flags:
         # 全量存档时不带关键词，保险筛选交给 filters.match
-        for rec in _search(session, flag, since, None if cfg.archive else "险"):
-            title = (rec.get("title") or "").strip()
-            if outside_shanghai(title):
+        for rec in search_records(session, flag, since, None if cfg.archive else "险"):
+            n = to_notice(rec, flag)
+            if outside_shanghai(n.title):
                 continue
-            url = f"{BASE}/#/procurnotice?id={rec['id']}&projectId={rec.get('projectId') or ''}&noticeFlag=true"
-            notices.append(Notice(
-                source="gtht",
-                source_id=rec["id"],
-                title=title,
-                url=url,
-                publish_date=rec.get("publishTime") or "",
-                purchaser="国泰海通证券",
-                region="上海",
-                kind="result" if flag == "02" else "other",  # 采购公告里再按标题细分
-            ))
+            notices.append(n)
     return notices

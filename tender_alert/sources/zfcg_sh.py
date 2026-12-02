@@ -100,7 +100,7 @@ def _detail_url(rec: dict) -> str:
     return url + "&articleId=" + quote(rec["articleId"], safe="")
 
 
-def _search(session, second_code: str, keyword: str, title_search: bool, since: date) -> list[dict]:
+def search_records(session, second_code: str, keyword: str, title_search: bool, since: date) -> list[dict]:
     begin = datetime.combine(since, datetime.min.time(), tzinfo=CST)
     # 有些公告的发布时间是当天稍晚的预约时间，结束时间往后放一天
     end = now_cst() + timedelta(days=1)
@@ -140,7 +140,7 @@ def _search(session, second_code: str, keyword: str, title_search: bool, since: 
     return rows
 
 
-def _notice(rec: dict, label: str) -> Notice:
+def to_notice(rec: dict, label: str) -> Notice:
     path = [p.strip() for p in (rec.get("pathName") or "").split("|") if p.strip()]
     return Notice(
         source="zfcg_sh",
@@ -186,12 +186,12 @@ def fetch(session, cfg: Config, since: date) -> list[Notice]:
     if cfg.archive:
         for code, label in ALL_CATEGORIES:
             for rec in _list(session, code, since):
-                n = _notice(rec, label)
+                n = to_notice(rec, label)
                 if n.publish_date[:10] >= since.isoformat():
                     notices.setdefault(n.source_id, n)
         if "intent" in cfg.kinds:  # 采购意向的标题很笼统，要提醒的话仍需全文搜「保险」
-            for rec in _search(session, INTENT_QUERY[0], "保险", False, since):
-                n = _notice(rec, INTENT_QUERY[1])
+            for rec in search_records(session, INTENT_QUERY[0], "保险", False, since):
+                n = to_notice(rec, INTENT_QUERY[1])
                 n.match_text = _text(rec.get("content"))
                 notices[n.source_id] = n
         return list(notices.values())
@@ -200,8 +200,8 @@ def fetch(session, cfg: Config, since: date) -> list[Notice]:
     if "intent" in cfg.fetch_kinds:
         queries.append((*INTENT_QUERY, "保险", False))
     for code, label, keyword, title_search in queries:
-        for rec in _search(session, code, keyword, title_search, since):
-            n = _notice(rec, label)
+        for rec in search_records(session, code, keyword, title_search, since):
+            n = to_notice(rec, label)
             if not title_search:
                 n.match_text = _text(rec.get("content"))
             notices.setdefault(n.source_id, n)

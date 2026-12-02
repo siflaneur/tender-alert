@@ -141,13 +141,22 @@ def _search(session, kw: str, bid_sort: str, since: date, max_pages: int = MAX_P
 INSURANCE_LOOKBACK_DAYS = 7  # 保险搜索固定覆盖近 7 天（上海仅 1 页左右），防止某次漏页或隔天限流漏标
 
 
+def warm_up(session) -> None:
+    """像正常访客一样先打开首页。"""
+    _get(session, HOME)
+
+
+def search_notices(session, kw: str, bid_sort: str, since: date, max_pages: int = MAX_PAGES) -> list[Notice]:
+    return _search(session, kw, bid_sort, since, max_pages)
+
+
 def fetch(session, cfg: Config, since: date, state: dict | None = None, dry_run: bool = False) -> list[Notice]:
     state = state if state is not None else {}
     today = today_cst()
     iv = max(getattr(session, "interval", 0.0), ARCHIVE_INTERVAL if cfg.archive else MIN_INTERVAL)
     set_host_interval(session, HOME, iv)
     set_host_interval(session, SEARCH_URL, iv)
-    _get(session, HOME)  # 像正常访客一样先打开首页
+    warm_up(session)
     time.sleep(iv)  # 首页和搜索不在同一个域名，Session 的按域名限速管不到，手动停一下
 
     # 1) 保险专项搜索（仅中央单位 zygg）：保持近 7 天窗口，不被全量存档的 1 天增量压短；

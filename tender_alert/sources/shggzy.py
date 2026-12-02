@@ -57,7 +57,7 @@ def _cond(field: str, value: str, like_type: int = 0) -> dict:
             "notEqualList": None, "isLike": True, "likeType": like_type}
 
 
-def _query(session, keywords: list[str] | None, since: date, offset: int) -> dict:
+def query_records(session, keywords: list[str] | None, since: date, offset: int) -> dict:
     payload = {
         "token": "", "pn": offset, "rn": ROWS, "sdt": "", "edt": "", "wd": "", "inc_wd": "",
         "exc_wd": "", "fields": "", "cnum": "001",
@@ -86,7 +86,7 @@ def _query(session, keywords: list[str] | None, since: date, offset: int) -> dic
     return json.loads(outer["content"])["result"]
 
 
-def _notice(rec: dict) -> Notice:
+def to_notice(rec: dict) -> Notice:
     if rec.get("categorynum") == _INTENT_CATEGORY:
         notice_type, kind = "采购意向", "intent"
     else:
@@ -112,9 +112,9 @@ def fetch(session, cfg: Config, since: date) -> list[Notice]:
     notices: list[Notice] = []
     for page in range(MAX_PAGES):
         # 全量存档时不按标题关键词筛，保险筛选交给 filters.match
-        result = _query(session, None if cfg.archive else cfg.keywords, since, page * ROWS)
+        result = query_records(session, None if cfg.archive else cfg.keywords, since, page * ROWS)
         records = result.get("records") or []
-        notices += [_notice(r) for r in records]
+        notices += [to_notice(r) for r in records]
         if len(records) < ROWS or len(notices) >= int(result.get("totalcount") or 0):
             return notices
     log.warning("结果超过 %d 页，只取了前 %d 条", MAX_PAGES, len(notices))

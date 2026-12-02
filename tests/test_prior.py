@@ -16,8 +16,8 @@ from tender_alert.mailer import build_html
 from tender_alert.models import Notice
 from tender_alert.prior import (
     Candidate,
-    _collect_ccgp,
-    _collect_source_specific,
+    collect_ccgp,
+    collect_source_specific,
     enrich_pending,
     extract_winners,
     format_prior_text,
@@ -315,21 +315,21 @@ class PriorSessionIsolationTest(unittest.TestCase):
         cache: dict = {}
 
         with (
-            mock.patch.object(ceair, "_search", return_value=[]),
-            mock.patch.object(gtht, "_search", return_value=[]),
-            mock.patch.object(ccgp, "_get", return_value="<html>首页</html>") as mock_ccgp_get,
-            mock.patch.object(ccgp, "_search", return_value=[]),
-            mock.patch("tender_alert.prior.time.sleep"),
+            mock.patch.object(ceair, "search_records", return_value=[]),
+            mock.patch.object(gtht, "search_records", return_value=[]),
+            mock.patch.object(ccgp, "warm_up") as mock_ccgp_warm,
+            mock.patch.object(ccgp, "search_notices", return_value=[]),
+            mock.patch("tender_alert.prior.collectors.time.sleep"),
         ):
-            _collect_source_specific(
+            collect_source_specific(
                 session, "ceair", "东航股份2027年度员工团体意外伤害保险", "东方航空",
                 date(2026, 11, 19), date(2023, 5, 1), CFG, cache,
             )
-            _collect_source_specific(
+            collect_source_specific(
                 session, "gtht", "国泰海通2027年财产一切险项目", "国泰海通证券",
                 date(2026, 11, 19), date(2023, 5, 1), CFG, cache,
             )
-            _collect_ccgp(
+            collect_ccgp(
                 session, "中国浦东干部学院2026年保险服务采购项目", "中国浦东干部学院",
                 date(2026, 11, 19), date(2023, 5, 1), CFG, cache,
             )
@@ -343,7 +343,7 @@ class PriorSessionIsolationTest(unittest.TestCase):
         self.assertEqual(session._host_intervals["www.ccgp.gov.cn"], 5.0)
         self.assertEqual(session._host_intervals["search.ccgp.gov.cn"], 5.0)
         self.assertNotIn("www.zfcg.sh.gov.cn", session._host_intervals)
-        self.assertEqual(mock_ccgp_get.call_count, 1)
+        self.assertEqual(mock_ccgp_warm.call_count, 1)
 
     def test_ccgp_get_sends_accept_per_request_without_mutating_session_headers(self):
         session = PoliteSession(interval=0)
@@ -357,7 +357,7 @@ class PriorSessionIsolationTest(unittest.TestCase):
 
     def test_gtht_fetch_mounts_legacy_tls_only_on_gtht_base(self):
         session = PoliteSession(interval=0)
-        with mock.patch.object(gtht, "_search", return_value=[]):
+        with mock.patch.object(gtht, "search_records", return_value=[]):
             gtht.fetch(session, CFG, date(2026, 11, 1))
         self.assertNotIsInstance(session.adapters["https://"], LegacyTLSAdapter)
         self.assertIsInstance(session.adapters[gtht.BASE], LegacyTLSAdapter)

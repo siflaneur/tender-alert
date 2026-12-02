@@ -57,7 +57,7 @@ tender_alert/
   config.py        读 config.toml 和 .env
   models.py        Notice 数据结构；classify_kind 把各站的公告类型归成 tender/correction/result/intent/other
   filters.py       in_window（回看窗口）、match（关键词/排除词/类型/地区）、still_matches（发信前按当前配置再筛一遍）
-  prior.py         往年同标续标核查（回看近 3 年，自动跳过一次性工程险）及曾经中标公司提取，结果写入 notices.extra["prior"]
+  prior/           往年同标续标核查子包（matching 规则、winners 提取、collectors 各渠道查询、__init__ 对外接口），结果写入 notices.extra["prior"]
   store.py         SQLite：notices（保险命中、去重和待提醒）、archive（全量存档，不限保险）、source_health（连续失败与告警）、source_state（有状态来源的进度）
   export.py        导出：保险命中历史 → exports/历史命中公告.csv（每次正式运行后）和 JSON（--export-json）；
                    全量存档 → exports/全量存档/YYYY-MM.csv，按发布月份拆分，每次只重写有变动的月份（--export-archive 全部重导）
@@ -419,3 +419,4 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/{config,__main__,mailer,store,prior,robots,recording}.py`、`tender_alert/sources/{baowu,ccgp,cosco,shggzy,shggzy_zhcg,shmetro,zfcg_sh}.py`、`tests/{test_core,test_export,test_full_lists,test_shggzy_zhcg}.py`、`TODO.md`、`HANDOFF.md` · 统一东八区（`UTC+8`）时间基准：在 `config.py` 抽离 `CST`/`now_cst`/`today_cst`/`iso_now_cst` 替换全项目对本地 `date.today()`/`datetime.now()` 的调用，消除跨时区下 `once_a_day`、`已截止` 及接口起止日期偏差 · 190 个测试全部通过
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/__main__.py`、`deploy/setup-linux.sh`、`tests/test_core.py`、`TODO.md`、`HANDOFF.md` · 修复云端 `logs/cron.log` 无轮转重复膨胀：新增 `--no-stdout` 参数让定时任务仅写 5MB×3 轮转日志文件，`setup-linux.sh` 的 cron 重定向改为 `--no-stdout >/dev/null 2>> logs/cron.log`（仅保留 stderr 崩溃输出） · 191 个测试全部通过
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/__main__.py`、`tests/test_core.py`、`TODO.md`、`HANDOFF.md` · 保护 `previews/` 中的手工报告：`write_preview` 清理逻辑改为仅匹配自动生成的时间戳文件名 `YYYYMMDD-HHMMSS.html`，避免误删手工生成的汇总/核查 HTML 文件 · 191 个测试全部通过
+- 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/prior/{__init__,matching,winners,collectors}.py`（替代原 `prior.py`）、`tender_alert/sources/{zfcg_sh,shggzy,ceair,airport,gtht,sse,ccgp}.py`、`tests/test_prior.py`、`TODO.md`、`HANDOFF.md` · 拆分 `prior.py` 为 `tender_alert/prior/` 子包（规则、中标人提取、渠道采集、公开入口），并将跨模块调用的检索/解析函数提升为各来源模块的公开方法，消除跨模块 `_` 私有函数强耦合 · 191 个测试全部通过

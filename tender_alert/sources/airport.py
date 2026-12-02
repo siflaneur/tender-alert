@@ -32,7 +32,7 @@ MAX_PAGES = 3
 SEARCH_TERMS = ("险", "医疗", "保障")
 
 
-def _notice(rec: dict) -> Notice:
+def to_notice(rec: dict) -> Notice:
     return Notice(
         source="airport",
         source_id=str(rec["pid"]),
@@ -46,7 +46,15 @@ def _notice(rec: dict) -> Notice:
     )
 
 
-def _search(session, term: str, since: date | None = None) -> list[dict]:
+def warm_up(session) -> None:
+    """像正常访客一样先打开列表页拿加速乐 Cookie。"""
+    session.get(LIST_URL, headers={
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Referer": BASE + "/",
+    })
+
+
+def search_records(session, term: str, since: date | None = None) -> list[dict]:
     rows: list[dict] = []
     for page in range(1, MAX_PAGES + 1):
         resp = session.post(
@@ -84,17 +92,14 @@ def _search(session, term: str, since: date | None = None) -> list[dict]:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    session.get(LIST_URL, headers={
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "Referer": BASE + "/",
-    })  # 像正常访客一样先打开列表页
+    warm_up(session)
     found: dict[str, Notice] = {}
     # 全量存档时关键字留空列出全部公告（一天两三条），保险筛选交给 filters.match
     searches = [("", since)] if cfg.archive else [(term, None) for term in SEARCH_TERMS]
     for term, until in searches:
-        for rec in _search(session, term, until):
+        for rec in search_records(session, term, until):
             try:
-                notice = _notice(rec)
+                notice = to_notice(rec)
             except KeyError:
                 raise RuntimeError("机场集团招标接口返回的记录里没有 pid") from None
             if not notice.title or not notice.publish_date:

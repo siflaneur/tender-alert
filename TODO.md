@@ -48,7 +48,7 @@
 
 ## P2：代码解耦与可维护性（建议第二批）
 
-- [ ] **拆分 `tender_alert/prior.py`（829 行）并解除对来源私有函数的强耦合**
+- [x] **拆分 `tender_alert/prior.py`（829 行）并解除对来源私有函数的强耦合**（2026-12-02 已完成）
   - **涉及文件**：`tender_alert/prior.py` 及 `tender_alert/sources/{zfcg_sh,shggzy,ceair,airport,gtht,ccgp,sse}.py`
   - **现状问题**：`prior.py` 占核心包近五分之一代码量，混杂了项目匹配、中标人提取、7 个站点的往年抓取器及展示格式化；且直接调用 `zfcg_sh._search`、`zfcg_sh._notice`、`shggzy._query`、`ceair._search`、`airport._search`、`gtht._search`、`ccgp._search`、`sse._parse` 等 `_` 私有函数，修改任意来源内部实现都可能静默破坏往年核查。
   - **改进方案**：

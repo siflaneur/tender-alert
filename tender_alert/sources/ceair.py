@@ -46,7 +46,11 @@ def _deadline(end_time: str | None) -> str | None:
     return f"{t[:4]}-{t[4:6]}-{t[6:8]} {t[8:10]}:{t[10:12]}"
 
 
-def _search(session, keyword: str, since: date, page_size: int = PAGE_SIZE, max_pages: int = MAX_PAGES) -> list[dict]:
+def notice_url(notice_id: str) -> str:
+    return f"{BASE}/portal/portal/noticeDetails?id={notice_id}"
+
+
+def search_records(session, keyword: str, since: date, page_size: int = PAGE_SIZE, max_pages: int = MAX_PAGES) -> list[dict]:
     rows: list[dict] = []
     for page in range(1, max_pages + 1):
         resp = session.post(API, data={"pageNo": page, "sourceType": "", "title": keyword, "pageSize": page_size}, headers={
@@ -77,7 +81,7 @@ def fetch(session, cfg: Config, since: date) -> list[Notice]:
         searches = [(term, PAGE_SIZE, MAX_PAGES) for term in SEARCH_TERMS]
     notices: dict[str, Notice] = {}
     for term, page_size, max_pages in searches:
-        for rec in _search(session, term, since, page_size, max_pages):
+        for rec in search_records(session, term, since, page_size, max_pages):
             title = (rec.get("title") or "").strip()
             if outside_shanghai(title):
                 log.debug("外地，跳过：%s", title)
@@ -86,7 +90,7 @@ def fetch(session, cfg: Config, since: date) -> list[Notice]:
                 source="ceair",
                 source_id=rec["id"],
                 title=title,
-                url=f"{BASE}/portal/portal/noticeDetails?id={rec['id']}",
+                url=notice_url(rec["id"]),
                 publish_date=(rec.get("publishTime") or "")[:16],
                 purchaser="东方航空",
                 region="上海",
