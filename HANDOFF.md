@@ -1,7 +1,7 @@
 # 交接文档：上海保险招标提醒（tender-alert）
 
-更新时间：2026-11-19。写给接手这个项目的人或 agent，读完这份就能继续干活。
-用户相关文档：[需求.md](需求.md)（需求）、[README.md](README.md)（使用说明）、[采购门户调研.md](采购门户调研.md)（企业门户调研）。
+更新时间：2026-12-02。写给接手这个项目的人或 agent，读完这份就能继续干活。
+用户相关文档：[需求.md](需求.md)（需求）、[README.md](README.md)（使用说明）、[采购门户调研.md](采购门户调研.md)（企业门户调研）、[TODO.md](TODO.md)（结构优化待办）。
 
 ---
 
@@ -205,7 +205,7 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
    - **已接入**：申通地铁 eps.shmetro.com（2026-10-31，shmetro）—— 用户授权无视它的整站 robots 禁止，实现方式是用本机无头浏览器渲染公开首页；接口有 RSA 签名，没有去破解；每栏目只有最新 10 条，靠每天增量
    - **不接**：上港集团（公开数据 505/555 条标题打码、bidId 为空）、申能集团（门户只开登录页、接口要 OAuth token）
    - **先观察**：上海电气（全库 62 条、保险 0，招标栏目未上线）、城投水务（公开列表可看，但接口要 access_token 签名）
-4. 阶段二上云：GitHub Actions 的服务器在境外，可能被这些网站屏蔽，需要先验证；屏蔽的话改用国内云函数或轻量服务器。综合采购和上海银行的进度存在 SQLite 里，上云时要考虑怎么持久化。
+4. **阶段二上云（已完成，2026-11-19）**：已部署至国内 Linux 云服务器并接管 16 个非 `ccgp` 来源；本机 Windows 定时任务保留仅补 `ccgp`（在沪中央单位）。配置分叉防冲突改造见 `TODO.md`。
 5. 第五批及后续代理/金融基础设施来源（详见 `需求.md` §12 与 `采购门户调研.md`）：**2026-11-18 已全部落地至 `orgs`（共 21 家）**——上午接入首批 12 家（SMG、复旦肿瘤/华山医院、中科院三所、城银清算、CIPS、中银国际证券、上海国际信托、机电设备招标、中烟上海），中午继续补齐 4 家头部代理（上海国际招标 SITC、上海中世建设咨询、上海财瑞、上海百通）、4 家金融基础设施（中国银联、上海清算所、上期所、上金所）及上海地产集团。剩余结论：
    - **不接（用户 2026-11-18 决定）**：农信银资金清算中心（`nongxinyin.com`）——调研时记录它 2026-11-09 有「员工补充医疗保险」中标公示，是第五批里线索最硬的；但 2026-11-18 复测**逐页扫了通知公告 16 页 63 条（2024-10-09～2026-11-16），没有一条标题带保险/医疗**，其他栏目和站内搜索也查不到，线索核实不上。加上是低频站（2026 年只发 6 条）、robots.txt 两个 `User-agent: *` 组一条 Allow 一条 Disallow 有争议，用户决定不接。
    - **不接（暂时）**：上海科技馆 `group.sstm.org.cn`（有「三馆综合保险」公开招标）——2026-11-18 复测仍 504。已查明根因：科技馆官网 `www.sstm.org.cn` 的「招标公告」页是 iframe 套 `group.sstm.org.cn/publicity/purchase`，而集团站整站 504（`sstm.org.cn`、`bidding.sstm.org.cn`、http/https 都一样）；官网自己的 API `/prod-api/visit/moreXzw/biddingNotice` 返回 401 要登录，不绕。**等集团站恢复再看。**
@@ -216,6 +216,7 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
      - 百联集团：有「公告栏」但搜不到招标/采购字样；光明食品：确有采购公告但混在新闻流里没有独立栏目；上海医药：只有港交所公告与通函；锦江国际：首页 616 字节 SPA 空壳；东浩兰生：TLS 握手失败
    - **后续跟进**：观察 3–5 天 `orgs`（21 家）正式入库与提醒情况（15:00 定时任务起首次正式跑）；上海东松医疗（`shdongsong.cn/dstender/` 纯登录页）、上海社发（`sf.sh-yuanzhu.com` 空壳 SPA）已验证不可接。其余低频可选项仅剩上交所「结果公示」与人民银行采购网。
    - **不建议再接**：文化场馆官网、公交出租、国网上海/上海电力/上海燃气官网、基金公司官网、市属金控官网、华鑫证券（TLS 失败）/申万宏源（521）/爱建证券（robots 禁 main）/九院（JS 挑战）。理由见 `需求.md` §12.4。
+6. **代码与架构优化待办（2026-12-02 梳理，详见 [TODO.md](TODO.md)）**：按三批推进——① 稳定性修复（修复 `prior_session` 状态污染、消除云端 `config.toml` 分叉、统一 `UTC+8` 时间基准、`cron.log` 去重与 `write_preview` 清理保护）；② 结构整理（拆分 `prior.py`、抽离 `edu`/`orgs` 公共基建）；③ 性能优化（跨域名并发抓取、`PoliteSession` 上下文关闭、SQLite WAL 与按月导出索引优化）及工程卫生清理。
 
 ## 9. 最近一次操作
 
@@ -412,3 +413,4 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-11-19 · DeepSeek Harness（Gemini 4 Neon） · `tender_alert/sources/shmetro.py`、`tender_alert/__main__.py`、`tests/test_shmetro_source.py`、`run.sh`、`.gitattributes`、`deploy/{setup-linux.sh,DEPLOY.md}`、`README.md`、`HANDOFF.md` · 适配国内 Linux 云服务器部署：`shmetro` 支持 Linux `chromium`/`google-chrome` 自动发现与 `CHROME_BIN` 环境变量，开放时段判定固定使用东八区避免 UTC 服务器误跳过；新增 `run.sh`、Ubuntu 一键初始化与 `crontab` 注册脚本 `deploy/setup-linux.sh` 及完整迁移指南 `deploy/DEPLOY.md`，并用 `.gitattributes` 强制 `.sh` 保持 LF 换行 · 179 个测试全部通过
 - 2026-11-19 · DeepSeek Harness（Gemini 4 Neon） · `tender_alert/prior.py`、`tests/test_prior.py`、`HANDOFF.md` · 修复往年核查跨采购人误配：补全 `_GENERIC_CORE_RE` 通用险种词（含医疗责任保险等），强化 `is_same_project` 要求必须先确认相同采购人/单位锚点（当前公告无采购人且标题未写单位时不再跨库乱认，并跳过无效外网查询；同行政区直属机构更名仅在非独立医院/学校/公司/街镇且标题自带相同区名+长专项名时放行），同时修正本地库 `#79` 误配记录并重导历史 CSV · 180 个测试全部通过
 - 2026-11-19 · DeepSeek Harness（Gemini 4 Neon） · `tender_alert/{__main__.py,sources/ccgp.py}`、`install-task.ps1`、`tests/{test_core,test_full_lists}.py`、`HANDOFF.md` · 支持云端主跑 + 本机仅补 `ccgp`：`ccgp` 保险搜索改为 `bidSort="1"`（仅查在沪中央单位 `zygg`，避免与云端 `zfcg_sh` 对上海地方公告重复提醒）；新增 `--quiet-empty` 参数在无新公告且无异常告警时跳过空报告发信（并确保 `run()` 退出时显式关闭 SQLite 连接）；`install-task.ps1` 支持 `-Sources`/`-QuietEmpty`/`-NoWake`/`-Times` 可选参数，已停用云端 `ccgp` 并重新注册本机 `ccgp` 补充定时任务 · 184 个测试全部通过
+- 2026-12-02 · Antigravity（Gemini 4 Neon） · `TODO.md`、`HANDOFF.md` · 完成项目结构审查并整理优化待办清单（按稳定性修复、结构整理、性能优化、工程卫生分批记录至 `TODO.md`），同步更新 `HANDOFF.md` 待办（含标记上云已完成） · 文档改动，184 个测试全部通过
