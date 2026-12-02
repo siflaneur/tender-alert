@@ -533,9 +533,33 @@ class ResolveSourcesTest(unittest.TestCase):
             ["zfcg_sh", "edu"],
         )
 
-        with mock.patch.object(sys, "argv", ["tender_alert", "--exclude-sources", "ccgp", "edu,orgs"]):
+        with mock.patch.object(sys, "argv", ["tender_alert", "--exclude-sources", "ccgp", "edu,orgs", "--no-stdout"]):
             args = parse_args()
         self.assertEqual(args.exclude_sources, ["ccgp", "edu,orgs"])
+        self.assertTrue(args.no_stdout)
+
+    def test_setup_logging_no_stdout_skips_stream_handler(self):
+        import logging
+        from logging.handlers import RotatingFileHandler
+        from tender_alert.__main__ import setup_logging
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch("tender_alert.__main__.ROOT", Path(tmp)), \
+                mock.patch("tender_alert.__main__.logging.basicConfig") as mock_cfg:
+            setup_logging(verbose=False, no_stdout=True)
+            handlers_no_stdout = mock_cfg.call_args.kwargs["handlers"]
+            for h in handlers_no_stdout:
+                h.close()
+            self.assertEqual(len(handlers_no_stdout), 1)
+            self.assertIsInstance(handlers_no_stdout[0], RotatingFileHandler)
+
+            setup_logging(verbose=False, no_stdout=False)
+            handlers_with_stdout = mock_cfg.call_args.kwargs["handlers"]
+            for h in handlers_with_stdout:
+                h.close()
+            self.assertEqual(len(handlers_with_stdout), 2)
+            self.assertTrue(any(isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler)
+                                for h in handlers_with_stdout))
 
 
 class TimezoneCstTest(unittest.TestCase):

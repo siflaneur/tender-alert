@@ -77,7 +77,7 @@ if [[ "$INSTALL_CRON" -eq 1 ]]; then
   if [[ -n "$EXCLUDE_SOURCES" ]]; then
     RUN_ARGS=" --exclude-sources $EXCLUDE_SOURCES"
   fi
-  CRON_CMD="0 10,15,22 * * * TZ=Asia/Shanghai /usr/bin/timeout 45m $PROJECT_DIR/run.sh$RUN_ARGS >> $PROJECT_DIR/logs/cron.log 2>&1 $MARKER"
+  CRON_CMD="0 10,15,22 * * * TZ=Asia/Shanghai /usr/bin/timeout 45m $PROJECT_DIR/run.sh$RUN_ARGS --no-stdout >/dev/null 2>> $PROJECT_DIR/logs/cron.log $MARKER"
   mkdir -p "$PROJECT_DIR/logs"
   EXISTING="$(crontab -l 2>/dev/null || true)"
   FILTERED="$(printf '%s\n' "$EXISTING" | grep -v "$MARKER" || true)"

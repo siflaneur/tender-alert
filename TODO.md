@@ -34,7 +34,7 @@
   - **现状问题**：仅 `shmetro.py` 和 `zfcg_sh.py` 显式使用 `UTC+8`，其余模块直接调用系统本地 `date.today()` / `datetime.now()`，在非东八区环境下运行会出现 `once_a_day`、`已截止` 判定及接口起止日期的跨天偏差。
   - **改进方案**：抽离统一的 `now_cst()` / `today_cst()`（固定 `Asia/Shanghai` / `UTC+8`）供全项目调用，消除对宿主 `TZ` 环境变量的依赖。
 
-- [ ] **修复 Linux 云端 `logs/cron.log` 无轮转重复膨胀**
+- [x] **修复 Linux 云端 `logs/cron.log` 无轮转重复膨胀**（2026-12-02 已完成：新增 `--no-stdout` 并改 cron 为 `>/dev/null 2>> logs/cron.log`；待用户确认后同步更新云端 `crontab`）
   - **涉及文件**：`deploy/setup-linux.sh`、`tender_alert/__main__.py`
   - **现状问题**：`setup-linux.sh` 的 cron 命令将 stdout/stderr 全量追加到 `logs/cron.log`，同时 `__main__.py` 在有 stdout 时既写 5MB 轮转的 `logs/tender-alert.log` 又输出到 stdout，导致同一份日志双写且 `cron.log` 无限增长。
   - **改进方案**：cron 重定向改为仅保留 stderr（如 `>/dev/null 2>> logs/cron.log`），或为 CLI 增加 `--no-stdout` 参数，避免重复写入与长期占盘。

@@ -33,7 +33,7 @@ LOG_BACKUP_COUNT = 3
 MAX_PREVIEWS = 20  # previews/ 最多保留最近 20 个网页预览
 
 
-def setup_logging(verbose: bool) -> None:
+def setup_logging(verbose: bool, no_stdout: bool = False) -> None:
     (ROOT / "logs").mkdir(exist_ok=True)
     handlers: list[logging.Handler] = [
         RotatingFileHandler(
@@ -43,7 +43,7 @@ def setup_logging(verbose: bool) -> None:
             encoding="utf-8",
         ),
     ]
-    if sys.stdout is not None:  # 用 pythonw 定时运行时没有控制台
+    if sys.stdout is not None and not no_stdout:  # 用 pythonw 或 cron --no-stdout 定时运行时只写轮转文件
         handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.INFO,
@@ -58,6 +58,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sources", nargs="+", help="只跑指定来源，空格或逗号分隔，如 zfcg_sh ccgp")
     p.add_argument("--exclude-sources", nargs="+", help="排除指定来源，空格或逗号分隔，如 ccgp（云端可借此免改 config.toml）")
     p.add_argument("--quiet-empty", action="store_true", help="本次既无新命中公告也无来源异常告警时，不发空报告邮件（仍写日志与存档）")
+    p.add_argument("--no-stdout", action="store_true", help="日志只写入轮转文件，不再输出到标准输出（适合 cron 定时任务）")
     p.add_argument("--days", type=int, help="临时覆盖 config.toml 里的 lookback_days")
     p.add_argument("--test-mail", action="store_true", help="发一封测试邮件，检查邮箱配置")
     p.add_argument("--export-json", action="store_true", help=f"把历史筛中结果导出成 JSON（{HISTORY_JSON.relative_to(ROOT)}），不抓取")
@@ -330,7 +331,7 @@ def main() -> int:
     if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     args = parse_args()
-    setup_logging(args.verbose)
+    setup_logging(args.verbose, args.no_stdout)
     if args.export_archive:
         try:
             written = export_archive_csv(DB_PATH, ARCHIVE_DIR)
