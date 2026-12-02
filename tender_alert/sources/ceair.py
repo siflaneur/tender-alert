@@ -15,6 +15,7 @@ import logging
 from datetime import date
 
 from ..config import Config
+from ..http import set_host_interval
 from ..models import Notice
 from ._common import outside_shanghai
 
@@ -69,10 +70,10 @@ def _search(session, keyword: str, since: date, page_size: int = PAGE_SIZE, max_
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
     if cfg.archive:
-        session.interval = max(session.interval, ARCHIVE_INTERVAL)
+        set_host_interval(session, BASE, ARCHIVE_INTERVAL)
         searches = [("", ARCHIVE_PAGE_SIZE, ARCHIVE_MAX_PAGES)]  # 全量，保险筛选交给 filters.match
     else:
-        session.interval = max(session.interval, MIN_INTERVAL)
+        set_host_interval(session, BASE, MIN_INTERVAL)
         searches = [(term, PAGE_SIZE, MAX_PAGES) for term in SEARCH_TERMS]
     notices: dict[str, Notice] = {}
     for term, page_size, max_pages in searches:

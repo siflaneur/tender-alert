@@ -84,8 +84,10 @@ def _search(session, term: str, since: date | None = None) -> list[dict]:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    session.headers["Accept"] = "application/json, text/javascript, */*; q=0.01"
-    session.get(LIST_URL, headers={"Referer": BASE + "/"})  # 像正常访客一样先打开列表页
+    session.get(LIST_URL, headers={
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Referer": BASE + "/",
+    })  # 像正常访客一样先打开列表页
     found: dict[str, Notice] = {}
     # 全量存档时关键字留空列出全部公告（一天两三条），保险筛选交给 filters.match
     searches = [("", since)] if cfg.archive else [(term, None) for term in SEARCH_TERMS]

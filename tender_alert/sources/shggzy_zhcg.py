@@ -22,6 +22,7 @@ from datetime import date
 from bs4 import BeautifulSoup
 
 from ..config import Config
+from ..http import set_host_interval
 from ..models import Notice
 
 NAME = "上海公共资源交易平台·综合采购"
@@ -60,8 +61,11 @@ _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _COUNT_RE = re.compile(r"showCount\s*=\s*(\d+)")
 
 
+_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+
 def _get(session, url: str, referer: str, params: dict | None = None) -> tuple[str, str]:
-    resp = session.get(url, params=params, headers={"Referer": referer})
+    resp = session.get(url, params=params, headers={"Accept": _ACCEPT, "Referer": referer})
     resp.raise_for_status()
     if "访问验证" in resp.text and "allList" not in resp.text:
         raise RuntimeError("网站弹出了滑块验证码，本次停止（程序不会尝试通过验证码）")
@@ -174,8 +178,7 @@ def _search(session, keyword: str, token: str, since: date) -> list[tuple]:
 
 
 def fetch(session, cfg: Config, since: date, state: dict, dry_run: bool = False) -> list[Notice]:
-    session.interval = max(session.interval, MIN_INTERVAL)
-    session.headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    set_host_interval(session, BASE, MIN_INTERVAL)
     html, _ = _get(session, HOME, BASE + "/")
     token = _token(html)
     if not token:

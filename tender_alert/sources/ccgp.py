@@ -18,6 +18,7 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 
 from ..config import Config
+from ..http import set_host_interval
 from ..models import Notice
 
 NAME = "中国政府采购网"
@@ -48,8 +49,12 @@ def _clean(s: str | None) -> str | None:
     return s or None
 
 
+_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+
 def _get(session, url: str, **kwargs) -> str:
-    resp = session.get(url, **kwargs)
+    headers = {"Accept": _ACCEPT, **(kwargs.pop("headers", None) or {})}
+    resp = session.get(url, headers=headers, **kwargs)
     resp.raise_for_status()
     resp.encoding = "utf-8"  # 页面是 UTF-8，但响应头没写 charset
     return resp.text
@@ -139,10 +144,11 @@ INSURANCE_LOOKBACK_DAYS = 7  # 保险搜索固定覆盖近 7 天（上海仅 1 �
 def fetch(session, cfg: Config, since: date, state: dict | None = None, dry_run: bool = False) -> list[Notice]:
     state = state if state is not None else {}
     today = date.today()
-    session.interval = max(session.interval, ARCHIVE_INTERVAL if cfg.archive else MIN_INTERVAL)
-    session.headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    iv = max(getattr(session, "interval", 0.0), ARCHIVE_INTERVAL if cfg.archive else MIN_INTERVAL)
+    set_host_interval(session, HOME, iv)
+    set_host_interval(session, SEARCH_URL, iv)
     _get(session, HOME)  # 像正常访客一样先打开首页
-    time.sleep(session.interval)  # 首页和搜索不在同一个域名，Session 的按域名限速管不到，手动停一下
+    time.sleep(iv)  # 首页和搜索不在同一个域名，Session 的按域名限速管不到，手动停一下
 
     # 1) 保险专项搜索（仅中央单位 zygg）：保持近 7 天窗口，不被全量存档的 1 天增量压短；
     #    上海地方公告（dfgg）100% 由 zfcg_sh 覆盖，只查中央单位既避免云端/本机分跑时重复提醒，也减少翻页限流风险

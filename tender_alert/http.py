@@ -71,14 +71,23 @@ class PoliteSession(requests.Session):
         self.retries = retries
         self.timeout = timeout
         self._last: dict[str, float] = {}
+        self._host_intervals: dict[str, float] = {}  # 按域名单独要求的最小请求间隔
         self._slow: dict[str, float] = {}  # 被限流后对各网站放慢到的间隔
         self.headers.update({
             "User-Agent": USER_AGENT,
             "Accept-Language": "zh-CN,zh;q=0.9",
         })
 
+    def set_host_interval(self, host: str, seconds: float) -> None:
+        """单独提高某个域名的最小请求间隔，不影响同 Session 里的其他站点。"""
+        if "://" in host:
+            host = urlsplit(host).netloc
+        if host:
+            self._host_intervals[host] = max(self._host_intervals.get(host, 0.0), float(seconds))
+
     def _slow_down(self, host: str) -> None:
-        slower = min(max(self.interval, self._slow.get(host, 0.0)) * 2, MAX_INTERVAL)
+        base = max(self.interval, self._host_intervals.get(host, 0.0))
+        slower = min(max(base, self._slow.get(host, 0.0)) * 2, MAX_INTERVAL)
         if slower > self._slow.get(host, 0.0):
             self._slow[host] = slower
             log.warning("%s 在限流，本次运行对它的请求间隔放慢到 %.0f 秒", host, slower)
@@ -90,7 +99,7 @@ class PoliteSession(requests.Session):
             self.robots.check(self, full)
         host = urlsplit(url).netloc
         for attempt in range(self.retries + 1):
-            interval = max(self.interval, self._slow.get(host, 0.0))
+            interval = max(self.interval, self._host_intervals.get(host, 0.0), self._slow.get(host, 0.0))
             wait = self._last.get(host, 0) + interval - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
@@ -120,3 +129,11 @@ class PoliteSession(requests.Session):
                 log.warning("请求失败，%.0f 秒后重试：%s %s（%s）", backoff, method, url, err)
                 time.sleep(backoff)
         raise err
+
+
+def set_host_interval(session, host: str, seconds: float) -> None:
+    """按域名设置最小请求间隔；测试用 FakeSession 无此方法时退回到修改 session.interval。"""
+    if hasattr(session, "set_host_interval"):
+        session.set_host_interval(host, seconds)
+    else:
+        session.interval = max(getattr(session, "interval", 0.0), float(seconds))

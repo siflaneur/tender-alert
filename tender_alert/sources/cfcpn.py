@@ -25,6 +25,7 @@ from datetime import date
 import requests
 
 from ..config import Config
+from ..http import set_host_interval
 from ..models import Notice, classify_kind
 from ._common import outside_shanghai
 
@@ -122,7 +123,7 @@ def _notice(row: dict) -> Notice | None:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    session.interval = max(session.interval, MIN_INTERVAL)
+    set_host_interval(session, BASE, MIN_INTERVAL)
     found: dict[str, Notice] = {}
 
     def keep(rows: list[dict], check_title: bool) -> None:

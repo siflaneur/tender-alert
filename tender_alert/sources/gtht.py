@@ -47,7 +47,7 @@ def _search(session, flag: str, since: date, keyword: str | None) -> list[dict]:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    session.mount("https://", LegacyTLSAdapter())
+    session.mount(BASE, LegacyTLSAdapter())
     flags = ["01"] + (["02"] if "result" in cfg.fetch_kinds else [])
     notices = []
     for flag in flags:

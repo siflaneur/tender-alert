@@ -21,6 +21,7 @@ from datetime import date, timedelta
 from bs4 import BeautifulSoup
 
 from .config import Config
+from .http import set_host_interval
 from .models import classify_kind
 from .sources import airport, ccgp, ceair, gtht, orgs, shggzy, sse, zfcg_sh
 from .sources._common import LegacyTLSAdapter, decode_html
@@ -605,7 +606,7 @@ def _collect_source_specific(session, source: str, cur_title: str, cur_purchaser
     if any(w in scope for w in ("SMG", "广播电视台", "文广", "东方希杰")):
         out.extend(_collect_smg(session, cur_title, cur_purchaser, cur_date, since_3y, cfg, cache))
     if source == "ceair" or "东航" in scope or "东方航空" in scope:
-        session.interval = max(session.interval, ceair.MIN_INTERVAL)
+        set_host_interval(session, ceair.BASE, ceair.MIN_INTERVAL)
         for kw in _search_keywords(cur_title, None)[:1]:
             for rec in ceair._search(session, kw, since_3y, page_size=50, max_pages=1):
                 title = (rec.get("title") or "").strip()
@@ -625,7 +626,7 @@ def _collect_source_specific(session, source: str, cur_title: str, cur_purchaser
                 if d and is_same_project(cur_title, cur_purchaser, cur_date, n.title, None, d, cfg):
                     out.append(Candidate(d.isoformat(), n.title, n.url, classify_kind(None, n.title)))
     if source == "gtht" or any(w in scope for w in ("国泰海通", "国泰君安", "海通证券")):
-        session.mount("https://", LegacyTLSAdapter())
+        session.mount(gtht.BASE, LegacyTLSAdapter())
         for flag, kind in (("02", "result"), ("01", "tender")):
             for rec in gtht._search(session, flag, since_3y, "险"):
                 title = (rec.get("title") or "").strip()
@@ -661,8 +662,8 @@ def _collect_ccgp(session, cur_title: str, cur_purchaser: str | None, cur_date: 
     kw = f"{u} 保险" if u else (kws[0] if kws else "")
     if not kw:
         return []
-    session.interval = max(session.interval, 5.0)
-    session.headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    set_host_interval(session, ccgp.HOME, 5.0)
+    set_host_interval(session, ccgp.SEARCH_URL, 5.0)
     if not cache.get("ccgp_warmed"):
         ccgp._get(session, ccgp.HOME)
         time.sleep(3.0)

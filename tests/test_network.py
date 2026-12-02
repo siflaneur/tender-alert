@@ -59,6 +59,22 @@ class PoliteSessionThrottleTest(unittest.TestCase):
         s._slow_down("x")
         self.assertEqual(s._slow["x"], http.MAX_INTERVAL)
 
+    def test_set_host_interval_only_affects_target_host(self):
+        s = http.PoliteSession(interval=2)
+        s.set_host_interval("https://slow.example/path", 6)
+        self.assertEqual(s.interval, 2)
+        now = 100.0
+        with mock.patch.object(requests.Session, "request", return_value=response(200)), \
+                mock.patch.object(http.time, "monotonic", side_effect=lambda: now), \
+                mock.patch.object(http.time, "sleep") as sleep:
+            s._last["slow.example"] = 99.0
+            s._last["fast.example"] = 99.0
+            s.get("https://slow.example/a")
+            s.get("https://fast.example/a")
+        self.assertEqual(sleep.call_args_list, [mock.call(5.0), mock.call(1.0)])
+        s._slow_down("slow.example")
+        self.assertEqual(s._slow["slow.example"], 12.0)
+
 
 if __name__ == "__main__":
     unittest.main()

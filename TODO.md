@@ -16,7 +16,7 @@
 
 ## P1：稳定性修复与隐患消除（建议第一批）
 
-- [ ] **修复 `prior.py` 共用 `prior_session` 导致的状态污染**
+- [x] **修复 `prior.py` 共用 `prior_session` 导致的状态污染**（2026-12-02 已完成）
   - **涉及文件**：`tender_alert/http.py`、`tender_alert/prior.py`、`tender_alert/sources/gtht.py`、`tender_alert/__main__.py`
   - **现状问题**：`__main__.py` 为整批待发信公告只创建了一个 `prior_session`，而 `prior.py` 在查东航、国泰海通、中政采时会直接修改 `session.interval`、`session.headers["Accept"]` 和全局 `session.mount("https://", LegacyTLSAdapter())`。同一批只要触发其中一家，后续所有站点都会被动降速到 5 秒、带上 HTML `Accept` 头并全局放开旧 TLS 配置。
   - **改进方案**：

@@ -5,13 +5,19 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
+
+import requests
 
 from tender_alert.config import Config
 from tender_alert.export import export_csv
+from tender_alert.http import PoliteSession
 from tender_alert.mailer import build_html
 from tender_alert.models import Notice
 from tender_alert.prior import (
     Candidate,
+    _collect_ccgp,
+    _collect_source_specific,
     enrich_pending,
     extract_winners,
     format_prior_text,
@@ -20,6 +26,8 @@ from tender_alert.prior import (
     lookup_prior,
     pick_best,
 )
+from tender_alert.sources import ccgp, ceair, gtht
+from tender_alert.sources._common import LegacyTLSAdapter
 from tender_alert.store import Store
 
 CFG = Config(
@@ -299,6 +307,60 @@ class EnrichAndRenderTest(unittest.TestCase):
         csv_text = csv_path.read_text(encoding="utf-8-sig")
         self.assertIn("2025-11 发过｜原中标：中国人寿财产保险股份有限公司上海市分公司", csv_text)
         self.assertIn("一次性工程险（跳过）", csv_text)
+
+
+class PriorSessionIsolationTest(unittest.TestCase):
+    def test_shared_prior_session_is_not_polluted_by_ceair_gtht_or_ccgp(self):
+        session = PoliteSession(interval=2.0)
+        cache: dict = {}
+
+        with (
+            mock.patch.object(ceair, "_search", return_value=[]),
+            mock.patch.object(gtht, "_search", return_value=[]),
+            mock.patch.object(ccgp, "_get", return_value="<html>首页</html>") as mock_ccgp_get,
+            mock.patch.object(ccgp, "_search", return_value=[]),
+            mock.patch("tender_alert.prior.time.sleep"),
+        ):
+            _collect_source_specific(
+                session, "ceair", "东航股份2027年度员工团体意外伤害保险", "东方航空",
+                date(2026, 11, 19), date(2023, 5, 1), CFG, cache,
+            )
+            _collect_source_specific(
+                session, "gtht", "国泰海通2027年财产一切险项目", "国泰海通证券",
+                date(2026, 11, 19), date(2023, 5, 1), CFG, cache,
+            )
+            _collect_ccgp(
+                session, "中国浦东干部学院2026年保险服务采购项目", "中国浦东干部学院",
+                date(2026, 11, 19), date(2023, 5, 1), CFG, cache,
+            )
+
+        # 全局间隔、默认请求头、通用 https:// 适配器都保持干净，不被单个站点污染
+        self.assertEqual(session.interval, 2.0)
+        self.assertEqual(session.headers["Accept"], "*/*")
+        self.assertNotIsInstance(session.adapters["https://"], LegacyTLSAdapter)
+        self.assertIsInstance(session.adapters[gtht.BASE], LegacyTLSAdapter)
+        self.assertEqual(session._host_intervals["caigou.ceair.com"], ceair.MIN_INTERVAL)
+        self.assertEqual(session._host_intervals["www.ccgp.gov.cn"], 5.0)
+        self.assertEqual(session._host_intervals["search.ccgp.gov.cn"], 5.0)
+        self.assertNotIn("www.zfcg.sh.gov.cn", session._host_intervals)
+        self.assertEqual(mock_ccgp_get.call_count, 1)
+
+    def test_ccgp_get_sends_accept_per_request_without_mutating_session_headers(self):
+        session = PoliteSession(interval=0)
+        resp = requests.Response()
+        resp.status_code = 200
+        resp._content = b"<html>ok</html>"
+        with mock.patch.object(session, "get", return_value=resp) as mock_get:
+            ccgp._get(session, ccgp.HOME)
+        self.assertEqual(session.headers["Accept"], "*/*")
+        self.assertEqual(mock_get.call_args.kwargs["headers"]["Accept"], ccgp._ACCEPT)
+
+    def test_gtht_fetch_mounts_legacy_tls_only_on_gtht_base(self):
+        session = PoliteSession(interval=0)
+        with mock.patch.object(gtht, "_search", return_value=[]):
+            gtht.fetch(session, CFG, date(2026, 11, 1))
+        self.assertNotIsInstance(session.adapters["https://"], LegacyTLSAdapter)
+        self.assertIsInstance(session.adapters[gtht.BASE], LegacyTLSAdapter)
 
 
 if __name__ == "__main__":
