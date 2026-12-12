@@ -68,6 +68,7 @@ class PoliteSession(requests.Session):
         super().__init__()
         self.robots = robots
         self.recorder = None  # recording.Recorder：录下收到的响应做测试样本
+        self.sub_health: dict[str, tuple[str, str | None]] = {}
         self.interval = interval
         self.retries = retries
         self.timeout = timeout

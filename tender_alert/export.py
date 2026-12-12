@@ -14,7 +14,7 @@ import re
 import sqlite3
 from pathlib import Path
 
-from .mailer import KIND_LABELS
+from .models import KIND_LABELS, StoredNotice
 from .prior import format_prior_text
 from .sources import source_display_name
 
@@ -22,18 +22,18 @@ log = logging.getLogger(__name__)
 
 # (列名, 取值函数)；顺序就是 CSV 的列顺序
 COLUMNS = [
-    ("发布日期", lambda r, x, n: r["publish_date"]),
-    ("类型", lambda r, x, n: KIND_LABELS.get(r["kind"], r["kind"])),
-    ("标题", lambda r, x, n: r["title"]),
-    ("采购单位", lambda r, x, n: r["purchaser"] or ""),
-    ("预算", lambda r, x, n: x.get("budget") or ""),
-    ("截止/开标", lambda r, x, n: x.get("deadline") or ""),
-    ("命中关键词", lambda r, x, n: r["keywords"]),
-    ("往年及原中标", lambda r, x, n: format_prior_text(x.get("prior"))),
-    ("来源", lambda r, x, n: n),
-    ("首次发现", lambda r, x, n: r["first_seen"].replace("T", " ")),
-    ("提醒时间", lambda r, x, n: (r["notified_at"] or "未提醒").replace("T", " ")),
-    ("链接", lambda r, x, n: r["url"]),
+    ("发布日期", lambda n, s: n.publish_date),
+    ("类型", lambda n, s: KIND_LABELS.get(n.kind, n.kind)),
+    ("标题", lambda n, s: n.title),
+    ("采购单位", lambda n, s: n.purchaser or ""),
+    ("预算", lambda n, s: n.budget or ""),
+    ("截止/开标", lambda n, s: n.deadline or ""),
+    ("命中关键词", lambda n, s: n.keywords_text),
+    ("往年及原中标", lambda n, s: format_prior_text(n.prior)),
+    ("来源", lambda n, s: s),
+    ("首次发现", lambda n, s: n.first_seen.replace("T", " ")),
+    ("提醒时间", lambda n, s: (n.notified_at or "未提醒").replace("T", " ")),
+    ("链接", lambda n, s: n.url),
 ]
 
 
@@ -57,9 +57,9 @@ def load_rows(db_path: Path) -> list[dict]:
     names: dict[str, str] = {}
     rows = []
     for r in records:
-        extra = json.loads(r["extra"] or "{}")
-        source = _source_name(r["source"], names)
-        rows.append({col: get(r, extra, source) for col, get in COLUMNS})
+        notice = StoredNotice.coerce(r)
+        source = _source_name(notice.source, names)
+        rows.append({col: get(notice, source) for col, get in COLUMNS})
     return rows
 
 
@@ -94,16 +94,16 @@ def export_json(db_path: Path, out_path: Path) -> int:
 
 # 全量存档 CSV 的列
 ARCHIVE_COLUMNS = [
-    ("发布日期", lambda r, x, n: r["publish_date"]),
-    ("类型", lambda r, x, n: KIND_LABELS.get(r["kind"], r["kind"])),
-    ("公告类型", lambda r, x, n: r["notice_type"] or ""),
-    ("标题", lambda r, x, n: r["title"]),
-    ("采购单位", lambda r, x, n: r["purchaser"] or ""),
-    ("预算", lambda r, x, n: x.get("budget") or ""),
-    ("截止/开标", lambda r, x, n: x.get("deadline") or ""),
-    ("来源", lambda r, x, n: n),
-    ("首次发现", lambda r, x, n: r["first_seen"].replace("T", " ")),
-    ("链接", lambda r, x, n: r["url"]),
+    ("发布日期", lambda n, s: n.publish_date),
+    ("类型", lambda n, s: KIND_LABELS.get(n.kind, n.kind)),
+    ("公告类型", lambda n, s: n.notice_type or ""),
+    ("标题", lambda n, s: n.title),
+    ("采购单位", lambda n, s: n.purchaser or ""),
+    ("预算", lambda n, s: n.budget or ""),
+    ("截止/开标", lambda n, s: n.deadline or ""),
+    ("来源", lambda n, s: s),
+    ("首次发现", lambda n, s: n.first_seen.replace("T", " ")),
+    ("链接", lambda n, s: n.url),
 ]
 
 # 发布日期解析不出来的公告按首次发现的月份归档
@@ -161,8 +161,11 @@ def export_archive_csv(db_path: Path, out_dir: Path, touched_since: str | None =
                 records = db.execute(
                     f"SELECT * FROM archive WHERE {_MONTH_SQL} = ? ORDER BY publish_date DESC, first_seen DESC", (month,)
                 ).fetchall()
-            rows = [{col: get(r, json.loads(r["extra"] or "{}"), _source_name(r["source"], names))
-                     for col, get in ARCHIVE_COLUMNS} for r in records]
+            rows = []
+            for r in records:
+                notice = StoredNotice.coerce(r)
+                source = _source_name(notice.source, names)
+                rows.append({col: get(notice, source) for col, get in ARCHIVE_COLUMNS})
 
             def write(tmp: Path, rows=rows) -> None:
                 with open(tmp, "w", encoding="utf-8-sig", newline="") as f:

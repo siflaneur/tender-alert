@@ -2,24 +2,26 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import copy
+from dataclasses import dataclass, field
+from datetime import date, timedelta
 import logging
+from logging.handlers import RotatingFileHandler
 import os
+from pathlib import Path
 import re
 import sys
-from datetime import date, timedelta
-from logging.handlers import RotatingFileHandler
-from pathlib import Path
+from types import ModuleType
 
 from .config import ROOT, iso_now_cst, load_config, load_mail_settings, now_cst, today_cst
 from .export import export_archive_csv, export_csv, export_json
 from .filters import in_region, in_window, match, still_matches
 from .http import PoliteSession, wait_for_network
 from .mailer import build_html, send
-from .models import classify_kind
+from .models import Notice, NoticeKind, SourceReport, classify_kind
 from .prior import enrich_pending
 from .recording import Recorder
 from .robots import RobotsGuard
-from .sources import load_source, source_display_name
+from .sources import invoke_source, load_source, source_display_name
 from .store import Store
 
 log = logging.getLogger("tender_alert")
@@ -185,14 +187,43 @@ def run(args: argparse.Namespace) -> int:
         store.db.close()
 
 
+@dataclass(slots=True)
+class _FetchTask:
+    key: str
+    module: ModuleType
+    since: date
+    state: dict
+    state_before: dict | None
+
+
+@dataclass(slots=True)
+class _PlanItem:
+    kind: str  # "skipped" | "load_error" | "fetch"
+    key: str
+    error: Exception | None = None
+
+
+@dataclass(slots=True)
+class _FetchOutcome:
+    key: str
+    module: ModuleType
+    since: date
+    state: dict
+    state_before: dict | None
+    notices: list[Notice] = field(default_factory=list)
+    sub_health: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+    recorder: Recorder | None = None
+    error: Exception | None = None
+
+
 def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today: date, since: date, store: Store) -> int:
     source_names: dict[str, str] = {}
-    report: list[dict] = []  # 每个来源本次的运行情况，附在邮件末尾
+    report: list[SourceReport] = []  # 每个来源本次的运行情况，附在邮件末尾
     robots = RobotsGuard(ROOT / "data" / "robots_cache.json")  # 所有请求都先过 robots.txt 检查
 
     # 1) 在主线程完成 SQLite 读取与任务准备（保持各来源原始优先级顺序）
-    plan: list[tuple[str, str, object]] = []
-    fetch_tasks: list[tuple] = []
+    plan: list[_PlanItem] = []
+    fetch_tasks: list[_FetchTask] = []
     for key in keys:
         if already_done_today(key, cfg, store, args, today):
             try:
@@ -200,14 +231,14 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
             except ImportError:
                 source_names[key] = key
             log.info("%s：每天一次的来源，今天已经抓过，跳过", source_names[key])
-            plan.append(("skipped", key, None))
+            plan.append(_PlanItem("skipped", key))
             continue
         state = store.get_state(key)
         state_before = copy.deepcopy(state) if args.record else None
         try:
             module = load_source(key)
         except Exception as e:
-            plan.append(("load_error", key, e))
+            plan.append(_PlanItem("load_error", key, e))
             continue
         source_names[key] = module.NAME
         src_since = since
@@ -216,69 +247,93 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
             last = store.last_success_date(key)
             if last and last - timedelta(days=1) > since:
                 src_since = last - timedelta(days=1)
-        task = (key, module, src_since, state, state_before)
-        fetch_tasks.append(task)
-        plan.append(("fetch", key, None))
+        fetch_tasks.append(_FetchTask(key, module, src_since, state, state_before))
+        plan.append(_PlanItem("fetch", key))
 
     # 2) 网络抓取与往年核查共享同一个根限速状态，避免刚抓完立刻重打同域名触发限流
     with PoliteSession(interval=cfg.request_interval, robots=robots) as root_session:
-        def _fetch_one(task: tuple):
-            key, module, src_since, state, state_before = task
+        def _fetch_one(task: _FetchTask) -> _FetchOutcome:
             with root_session.fork() as session:
                 if args.record:
                     session.recorder = Recorder()
                 try:
-                    if getattr(module, "STATEFUL", False):
-                        notices = module.fetch(session, cfg, src_since, state, dry_run=args.dry_run)
-                    else:
-                        notices = module.fetch(session, cfg, src_since)
-                    sub_health = dict(getattr(session, "sub_health", {}))
-                    return key, module, src_since, state, state_before, notices, sub_health, session.recorder, None
+                    res = invoke_source(
+                        task.module, session, cfg, task.since, task.state, dry_run=args.dry_run,
+                    )
+                    return _FetchOutcome(
+                        key=task.key,
+                        module=task.module,
+                        since=task.since,
+                        state=task.state,
+                        state_before=task.state_before,
+                        notices=res.notices,
+                        sub_health=res.sub_health,
+                        recorder=session.recorder,
+                    )
                 except Exception as e:
-                    return key, module, src_since, state, state_before, None, {}, None, e
+                    return _FetchOutcome(
+                        key=task.key,
+                        module=task.module,
+                        since=task.since,
+                        state=task.state,
+                        state_before=task.state_before,
+                        error=e,
+                    )
 
         if len(fetch_tasks) > 1 and not args.record:
             with ThreadPoolExecutor(max_workers=min(FETCH_WORKERS, len(fetch_tasks))) as pool:
-                fetched_map = {res[0]: res for res in pool.map(_fetch_one, fetch_tasks)}
+                fetched_map = {out.key: out for out in pool.map(_fetch_one, fetch_tasks)}
         else:
-            fetched_map = {res[0]: res for res in (_fetch_one(t) for t in fetch_tasks)}
+            fetched_map = {out.key: out for out in (_fetch_one(t) for t in fetch_tasks)}
 
         # 3) 回到主线程按原始来源顺序写入数据库，保证去重主来源判定稳定
-        for kind, key, load_err in plan:
-            if kind == "skipped":
-                report.append({"name": source_names[key], "skipped": True})
+        for item in plan:
+            key = item.key
+            if item.kind == "skipped":
+                report.append(SourceReport(name=source_names[key], skipped=True))
                 continue
-            if kind == "load_error":
+            if item.kind == "load_error":
+                load_err = item.error
                 failures = store.record_failure(key, f"{type(load_err).__name__}: {load_err}")
                 log.error("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures, exc_info=load_err)
-                report.append({"name": source_names.get(key, key), "error": f"{type(load_err).__name__}: {load_err}"[:120],
-                               "failures": failures})
+                report.append(SourceReport(
+                    name=source_names.get(key, key),
+                    error=f"{type(load_err).__name__}: {load_err}"[:120],
+                    failures=failures,
+                ))
                 continue
 
-            _, module, src_since, state, state_before, notices, sub_health, recorder, err = fetched_map[key]
-            if err is not None:
+            outcome = fetched_map[key]
+            module = outcome.module
+            if outcome.error is not None:
+                err = outcome.error
                 failures = store.record_failure(key, f"{type(err).__name__}: {err}")
                 log.error("%s 抓取失败（连续第 %d 次）", source_names.get(key, key), failures, exc_info=err)
-                report.append({"name": source_names.get(key, key), "error": f"{type(err).__name__}: {err}"[:120],
-                               "failures": failures})
+                report.append(SourceReport(
+                    name=source_names.get(key, key),
+                    error=f"{type(err).__name__}: {err}"[:120],
+                    failures=failures,
+                ))
                 continue
-            if args.record and recorder and recorder.responses:
-                recorder.save(FIXTURE_DIR / f"{key}.json.gz", source=key, since=src_since.isoformat(),
-                              archive=cfg.archive, state=state_before)
-                log.info("%s：已录下 %d 个响应做测试样本", module.NAME, len(recorder.responses))
+            if args.record and outcome.recorder and outcome.recorder.responses:
+                outcome.recorder.save(
+                    FIXTURE_DIR / f"{key}.json.gz", source=key, since=outcome.since.isoformat(),
+                    archive=cfg.archive, state=outcome.state_before,
+                )
+                log.info("%s：已录下 %d 个响应做测试样本", module.NAME, len(outcome.recorder.responses))
 
             new = archived = 0
             with store.batch():
                 store.record_success(key)
-                for sub_key, (sub_label, sub_err) in sub_health.items():
+                for sub_key, (sub_label, sub_err) in outcome.sub_health.items():
                     source_names[sub_key] = f"{module.NAME} · {sub_label}"
                     if sub_err is None:
                         store.record_success(sub_key)
                     else:
                         sub_failures = store.record_failure(sub_key, sub_err)
                         log.info("%s 连续第 %d 次抓取失败", source_names[sub_key], sub_failures)
-                for n in notices:
-                    if n.kind == "other":
+                for n in outcome.notices:
+                    if n.kind == NoticeKind.OTHER:
                         n.kind = classify_kind(n.notice_type, n.title)
                     if cfg.archive and in_region(n, cfg, module.REGION_SCOPED):
                         archived += store.archive(n)
@@ -290,11 +345,15 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
                     elif store.add(n, hits, cfg.sources):
                         new += 1
                 if getattr(module, "STATEFUL", False):
-                    store.set_state(key, state)
-            log.info("%s：抓到 %d 条，新命中 %d 条%s", module.NAME, len(notices), new,
+                    store.set_state(key, outcome.state)
+            log.info("%s：抓到 %d 条，新命中 %d 条%s", module.NAME, len(outcome.notices), new,
                      f"，新存档 {archived} 条" if cfg.archive else "")
-            report.append({"name": module.NAME, "fetched": len(notices), "new": new,
-                           "archived": archived if cfg.archive else None})
+            report.append(SourceReport(
+                name=module.NAME,
+                fetched=len(outcome.notices),
+                new=new,
+                archived=archived if cfg.archive else None,
+            ))
 
         rows = [r for r in store.pending(since.isoformat()) if still_matches(r, cfg)]
         if rows and not args.record:
@@ -318,7 +377,7 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
         f"{source_names[f['source']]} 已连续 {f['consecutive_failures']} 次抓取失败：{f['last_error']}"
         for f in failing
     ]
-    total_archived = sum(r.get("archived") or 0 for r in report)
+    total_archived = sum(r.archived or 0 for r in report)
     if rows:
         subject = f"上海保险招标提醒：{len(rows)} 条新公告"
     elif warnings:

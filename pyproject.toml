@@ -3,7 +3,7 @@ name = "tender-alert"
 version = "0.1.0"
 description = "上海保险类招标公告定时监测与邮件提醒"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "requests>=2.32",
     "beautifulsoup4>=4.12",
@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [tool.ruff]
-target-version = "py312"
+target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]

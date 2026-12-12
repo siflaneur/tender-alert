@@ -799,5 +799,95 @@ class ConcurrentFetchTest(unittest.TestCase):
             self.assertIsNotNone(seen_in_prior["last"])
 
 
+class TypedModelsAndHelpersTest(unittest.TestCase):
+    def test_models_enums_and_stored_notice_coerce(self):
+        from tender_alert.models import NoticeKind, PriorInfo, PriorStatus, SourceReport, StoredNotice
+
+        self.assertEqual(NoticeKind.TENDER, "tender")
+        self.assertIsNone(PriorInfo.from_dict({"status": "unknown"}))
+        info = PriorInfo.from_dict({
+            "status": "found", "date": "2025-11-01", "title": "旧公告",
+            "url": "https://e/1", "kind": "result", "winners": ["甲保险公司"],
+        })
+        assert info is not None
+        self.assertEqual(info.status, PriorStatus.FOUND)
+        self.assertEqual(info.to_dict()["winners"], ["甲保险公司"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st = Store(Path(tmp) / "t.db")
+            try:
+                st.add(notice("某单位车险招标公告", sid="m1", extra={"budget": "30万元", "deadline": "2026-12-20 10:00"}), ["保险", "车险"])
+                st.update_extra("zfcg_sh", "m1", {"budget": "30万元", "deadline": "2026-12-20 10:00", "prior": info.to_dict()})
+                row = st.pending("2026-10-01")[0]
+                sn = StoredNotice.coerce(row)
+                self.assertEqual(sn.budget, "30万元")
+                self.assertEqual(sn.deadline, "2026-12-20 10:00")
+                self.assertEqual(sn.keywords, ("保险", "车险"))
+                self.assertEqual(sn["keywords"], "保险,车险")
+                assert sn.prior is not None
+                self.assertEqual(sn.prior.winners, ("甲保险公司",))
+            finally:
+                st.db.close()
+
+        rep = SourceReport.coerce({"name": "测试源", "fetched": 5, "new": 1, "archived": 3})
+        self.assertEqual(rep.name, "测试源")
+        self.assertEqual(rep["archived"], 3)
+
+    def test_load_config_merges_local_override(self):
+        from tender_alert.config import load_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "config.toml"
+            local = Path(tmp) / "config.local.toml"
+            base.write_text(
+                '[filter]\nkeywords = ["保险"]\nlookback_days = 30\n'
+                '[sources]\nenabled = ["zfcg_sh", "ccgp"]\nrequest_interval = 2.0\n',
+                encoding="utf-8",
+            )
+            local.write_text(
+                '[filter]\nlookback_days = 14\n'
+                '[sources]\nenabled = ["zfcg_sh"]\n',
+                encoding="utf-8",
+            )
+            cfg = load_config(base, local_path=local)
+            self.assertEqual(cfg.keywords, ["保险"])
+            self.assertEqual(cfg.lookback_days, 14)
+            self.assertEqual(cfg.sources, ["zfcg_sh"])
+
+    def test_common_utilities_and_source_plugin_protocol(self):
+        from tender_alert.sources import SourcePlugin, invoke_source, zfcg_sh
+        from tender_alert.sources._common import RegionMode, extract_purchaser, format_budget, remember_seen
+
+        self.assertIsInstance(zfcg_sh, SourcePlugin)
+        self.assertEqual(format_budget("2500000元"), "250万元")
+        self.assertEqual(format_budget(500), "500元")
+        self.assertEqual(format_budget("760000"), "76万元")
+        self.assertEqual(format_budget("详见招标文件"), "详见招标文件")
+        self.assertIsNone(format_budget(""))
+        self.assertEqual(extract_purchaser("本项目采购人为：上海某测试单位，金额50万。"), "上海某测试单位")
+        self.assertEqual(remember_seen(["n1", "n2"], ["o1", "n1", "o2", "o3"], 4), ["n1", "n2", "o1", "o2"])
+        self.assertTrue(RegionMode.coerce(True).allows("上海某项目"))
+        self.assertFalse(RegionMode.coerce(True).allows("外地某项目"))
+        self.assertFalse(RegionMode.coerce("local").allows("北京分公司采购"))
+
+        class DummyStateful:
+            NAME = "状态源"
+            REGION_SCOPED = True
+            STATEFUL = True
+
+            @staticmethod
+            def fetch(session, c, since, state, dry_run=False):
+                session.sub_health = {"sub:1": ("子站", None)}
+                state["ok"] = not dry_run
+                return [notice("某单位车险招标公告", sid="d1")]
+
+        sess = type("S", (), {"sub_health": {}})()
+        state = {}
+        res = invoke_source(DummyStateful, sess, CFG, date(2026, 12, 1), state, dry_run=False)
+        self.assertEqual(len(res.notices), 1)
+        self.assertEqual(res.sub_health, {"sub:1": ("子站", None)})
+        self.assertTrue(state["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()

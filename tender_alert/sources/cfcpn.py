@@ -46,7 +46,7 @@ MIN_INTERVAL = 5.0
 SEARCH_TERMS = ("险", "医疗保障")  # 没开全量存档时只在上海地区内按标题搜这两个词
 
 _BRANCH_RE = re.compile(r"分行|分公司|支行|支公司")
-_CODE_RE = re.compile(r"^\d{2}[A-Z]{2}\d{6}[;；]\s*")  # 太保的公告标题前面带内部编号，如「26LH001862;」
+_CODE_RE = re.compile(r"^\d{2}[A-Z]{2}\d{6}[;；]\s*")  # 去掉部分机构标题前缀的内部编号（如「26XX000000;」）
 
 
 def _query(session, since: date, page: int, **filters) -> tuple[list[dict], int]:

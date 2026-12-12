@@ -19,7 +19,7 @@ from bs4 import BeautifulSoup
 
 from ..config import Config, today_cst
 from ..models import Notice
-from ._common import outside_shanghai
+from ._common import extract_purchaser, outside_shanghai
 
 NAME = "中国宝武·宝华智慧招标共享平台"
 REGION_SCOPED = False
@@ -36,9 +36,6 @@ SEARCH_TERMS = ("险", "补充医疗", "医疗保障", "承保")
 
 _DATE_RE = re.compile(r"^20\d{2}-\d{2}-\d{2}$")
 _TYPE_RE = re.compile(r"\[([^\[\]]{2,20})\]")
-_PURCHASER_RE = re.compile(
-    r"(?:项目)?(?:招标人|采购人)(?:为|是|[:：])\s*([^\s。；;，,]{2,80})"
-)
 _LOCATION_RE = re.compile(
     r"(?:项目地点|建设地点|服务地点|实施地点|交货地点|项目所在地|工程地点)"
     r"\s*(?:为|是|[:：])\s*([^。；;\n]{1,160})"
@@ -185,11 +182,6 @@ def _notice_type(*values: str | None) -> str | None:
     return None
 
 
-def _purchaser(text: str) -> str | None:
-    match = _PURCHASER_RE.search(text)
-    return match.group(1).strip(" ：:，,") if match else None
-
-
 def _is_target_org(value: str | None) -> bool:
     return bool(value) and any(name in value for name in _SHANGHAI_NAMES)
 
@@ -221,7 +213,7 @@ def _detail(session, url: str) -> tuple[str, str | None]:
     resp.raise_for_status()
     resp.encoding = "utf-8"
     text = re.sub(r"\s+", " ", BeautifulSoup(resp.text, "lxml").get_text(" ", strip=True))
-    return text, _purchaser(text)
+    return text, extract_purchaser(text)
 
 
 def _detail_url(link: str) -> str:
@@ -262,7 +254,7 @@ def fetch(session, cfg: Config, since: date) -> list[Notice]:
                     text, purchaser = _detail(session, url)
                 else:  # 其他项目只凭列表摘要判断，不额外请求
                     text = _plain(row.get("content") or "")
-                    purchaser = _purchaser(text)
+                    purchaser = extract_purchaser(text)
                 region = _region_from_detail(title, text, purchaser)
             if region != "上海":
                 continue

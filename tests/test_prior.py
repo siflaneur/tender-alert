@@ -16,6 +16,7 @@ from tender_alert.mailer import build_html
 from tender_alert.models import Notice
 from tender_alert.prior import (
     Candidate,
+    SpecificCollectorSpec,
     collect_ccgp,
     collect_source_specific,
     enrich_pending,
@@ -25,7 +26,9 @@ from tender_alert.prior import (
     is_same_project,
     lookup_prior,
     pick_best,
+    register_specific_collector,
 )
+from tender_alert.prior.collectors import SPECIFIC_COLLECTORS
 from tender_alert.sources import ccgp, ceair, gtht
 from tender_alert.sources._common import LegacyTLSAdapter
 from tender_alert.store import Store
@@ -361,6 +364,32 @@ class PriorSessionIsolationTest(unittest.TestCase):
             gtht.fetch(session, CFG, date(2026, 11, 1))
         self.assertNotIsInstance(session.adapters["https://"], LegacyTLSAdapter)
         self.assertIsInstance(session.adapters[gtht.BASE], LegacyTLSAdapter)
+
+    def test_register_specific_collector_extends_and_filters_by_keywords(self):
+        snapshot = list(SPECIFIC_COLLECTORS)
+        try:
+            custom = SpecificCollectorSpec(
+                name="custom_test_org",
+                sources=frozenset({"custom_src"}),
+                keywords=("测试集团",),
+                exclude_keywords=("测试集团外地",),
+                collector=lambda *args: [Candidate("2025-11-01", "往年项目", "https://e/1", "result")],
+            )
+            register_specific_collector(custom)
+            hit_by_src = collect_source_specific(
+                None, "custom_src", "普通标题", None, date(2026, 11, 1), date(2023, 5, 1), CFG, {},
+            )
+            self.assertEqual(len(hit_by_src), 1)
+            hit_by_kw = collect_source_specific(
+                None, "orgs", "测试集团2027年车险招标", None, date(2026, 11, 1), date(2023, 5, 1), CFG, {},
+            )
+            self.assertEqual(len(hit_by_kw), 1)
+            excluded = collect_source_specific(
+                None, "orgs", "测试集团外地2027年车险招标", None, date(2026, 11, 1), date(2023, 5, 1), CFG, {},
+            )
+            self.assertEqual(excluded, [])
+        finally:
+            SPECIFIC_COLLECTORS[:] = snapshot
 
 
 if __name__ == "__main__":

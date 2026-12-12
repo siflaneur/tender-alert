@@ -1,9 +1,10 @@
 """往年历史公告采集器：本地数据库 + 各公开招标来源渠道。"""
 
-import logging
-import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+import logging
+import time
 
 from ..config import Config
 from ..http import set_host_interval
@@ -206,56 +207,141 @@ def collect_sitc(session, cur_title: str, cur_purchaser: str | None, cur_date: d
     return out
 
 
+@dataclass(frozen=True, slots=True)
+class SpecificCollectorSpec:
+    """来源专属往年采集器的注册规则：支持按 source key 或正文/单位关键词匹配触发。"""
+
+    name: str
+    collector: Callable[..., list[Candidate]]
+    sources: frozenset[str] = frozenset()
+    keywords: tuple[str, ...] = ()
+    exclude_keywords: tuple[str, ...] = ()
+
+    def matches(self, source: str, scope: str) -> bool:
+        if source and source in self.sources:
+            return True
+        if not self.keywords or not any(k in scope for k in self.keywords):
+            return False
+        return not any(ex in scope for ex in self.exclude_keywords)
+
+
+def _collect_ceair(session, _source: str, cur_title: str, cur_purchaser: str | None, cur_date: date,
+                   since_3y: date, cfg: Config, _cache: dict) -> list[Candidate]:
+    set_host_interval(session, ceair.BASE, ceair.MIN_INTERVAL)
+    out: list[Candidate] = []
+    for kw in search_keywords(cur_title, None)[:1]:
+        for rec in ceair.search_records(session, kw, since_3y, page_size=50, max_pages=1):
+            title = (rec.get("title") or "").strip()
+            d = parse_date(rec.get("publishTime"))
+            if d and is_same_project(cur_title, cur_purchaser, cur_date, title, "东方航空", d, cfg):
+                kind = classify_kind(None, title)
+                out.append(Candidate(d.isoformat(), title, ceair.notice_url(rec["id"]), kind, "东方航空"))
+    return out
+
+
+def _collect_airport(session, _source: str, cur_title: str, cur_purchaser: str | None, cur_date: date,
+                     since_3y: date, cfg: Config, cache: dict) -> list[Candidate]:
+    if not cache.get("airport_warmed"):
+        airport.warm_up(session)
+        cache["airport_warmed"] = True
+    out: list[Candidate] = []
+    for kw in search_keywords(cur_title, None)[:1]:
+        for rec in airport.search_records(session, kw, since_3y):
+            n = airport.to_notice(rec)
+            d = parse_date(n.publish_date)
+            if d and is_same_project(cur_title, cur_purchaser, cur_date, n.title, None, d, cfg):
+                out.append(Candidate(d.isoformat(), n.title, n.url, classify_kind(None, n.title)))
+    return out
+
+
+def _collect_gtht(session, _source: str, cur_title: str, cur_purchaser: str | None, cur_date: date,
+                  since_3y: date, cfg: Config, _cache: dict) -> list[Candidate]:
+    gtht.prepare_session(session)
+    out: list[Candidate] = []
+    for flag, kind in (("02", "result"), ("01", "tender")):
+        for rec in gtht.search_records(session, flag, since_3y, "险"):
+            n = gtht.to_notice(rec, flag)
+            d = parse_date(n.publish_date)
+            if d and is_same_project(cur_title, cur_purchaser, cur_date, n.title, n.purchaser, d, cfg):
+                out.append(Candidate(d.isoformat(), n.title, n.url, kind, n.purchaser))
+    return out
+
+
+def _collect_sse(session, _source: str, cur_title: str, cur_purchaser: str | None, cur_date: date,
+                 since_3y: date, cfg: Config, cache: dict) -> list[Candidate]:
+    if "sse_notices" not in cache:
+        sse_all = []
+        for idx in range(6):
+            page_url = sse.LIST_URL if idx == 0 else f"{sse.LIST_URL}s_list_{idx}.shtml"
+            resp = session.get(page_url)
+            if resp.status_code == 404:
+                break
+            resp.raise_for_status()
+            resp.encoding = "utf-8"
+            sse_all.extend(sse.parse_notices(resp.text))
+        cache["sse_notices"] = sse_all
+    out: list[Candidate] = []
+    for n in cache["sse_notices"]:
+        d = parse_date(n.publish_date)
+        if d and d >= since_3y and is_same_project(cur_title, cur_purchaser, cur_date, n.title, "上海证券交易所", d, cfg):
+            out.append(Candidate(d.isoformat(), n.title, n.url, classify_kind(None, n.title), "上海证券交易所"))
+    return out
+
+
+SPECIFIC_COLLECTORS: list[SpecificCollectorSpec] = [
+    SpecificCollectorSpec(
+        name="unionpay",
+        keywords=("银联",),
+        exclude_keywords=("银联商务",),
+        collector=lambda session, _src, t, p, d, s3, cfg, _cache: collect_unionpay(session, t, p, d, s3, cfg),
+    ),
+    SpecificCollectorSpec(
+        name="smg",
+        keywords=("SMG", "广播电视台", "文广", "东方希杰"),
+        collector=lambda session, _src, t, p, d, s3, cfg, cache: collect_smg(session, t, p, d, s3, cfg, cache),
+    ),
+    SpecificCollectorSpec(
+        name="ceair",
+        sources=frozenset({"ceair"}),
+        keywords=("东航", "东方航空"),
+        collector=_collect_ceair,
+    ),
+    SpecificCollectorSpec(
+        name="airport",
+        sources=frozenset({"airport"}),
+        keywords=("机场",),
+        collector=_collect_airport,
+    ),
+    SpecificCollectorSpec(
+        name="gtht",
+        sources=frozenset({"gtht"}),
+        keywords=("国泰海通", "国泰君安", "海通证券"),
+        collector=_collect_gtht,
+    ),
+    SpecificCollectorSpec(
+        name="sse",
+        sources=frozenset({"sse"}),
+        keywords=("证券交易所", "上交所"),
+        collector=_collect_sse,
+    ),
+]
+
+
+def register_specific_collector(spec: SpecificCollectorSpec) -> None:
+    """注册（或按 name 覆盖）来源专属往年核查采集器，方便后续扩展新机构。"""
+    for idx, existing in enumerate(SPECIFIC_COLLECTORS):
+        if existing.name == spec.name:
+            SPECIFIC_COLLECTORS[idx] = spec
+            return
+    SPECIFIC_COLLECTORS.append(spec)
+
+
 def collect_source_specific(session, source: str, cur_title: str, cur_purchaser: str | None, cur_date: date, since_3y: date, cfg: Config, cache: dict) -> list[Candidate]:
     scope = f"{cur_title} {cur_purchaser or ''}"
     out: list[Candidate] = []
-    if "银联" in scope and "银联商务" not in scope:
-        out.extend(collect_unionpay(session, cur_title, cur_purchaser, cur_date, since_3y, cfg))
-    if any(w in scope for w in ("SMG", "广播电视台", "文广", "东方希杰")):
-        out.extend(collect_smg(session, cur_title, cur_purchaser, cur_date, since_3y, cfg, cache))
-    if source == "ceair" or "东航" in scope or "东方航空" in scope:
-        set_host_interval(session, ceair.BASE, ceair.MIN_INTERVAL)
-        for kw in search_keywords(cur_title, None)[:1]:
-            for rec in ceair.search_records(session, kw, since_3y, page_size=50, max_pages=1):
-                title = (rec.get("title") or "").strip()
-                d = parse_date(rec.get("publishTime"))
-                if d and is_same_project(cur_title, cur_purchaser, cur_date, title, "东方航空", d, cfg):
-                    kind = classify_kind(None, title)
-                    out.append(Candidate(d.isoformat(), title, ceair.notice_url(rec["id"]), kind, "东方航空"))
-    if source == "airport" or "机场" in scope:
-        if not cache.get("airport_warmed"):
-            airport.warm_up(session)
-            cache["airport_warmed"] = True
-        for kw in search_keywords(cur_title, None)[:1]:
-            for rec in airport.search_records(session, kw, since_3y):
-                n = airport.to_notice(rec)
-                d = parse_date(n.publish_date)
-                if d and is_same_project(cur_title, cur_purchaser, cur_date, n.title, None, d, cfg):
-                    out.append(Candidate(d.isoformat(), n.title, n.url, classify_kind(None, n.title)))
-    if source == "gtht" or any(w in scope for w in ("国泰海通", "国泰君安", "海通证券")):
-        gtht.prepare_session(session)
-        for flag, kind in (("02", "result"), ("01", "tender")):
-            for rec in gtht.search_records(session, flag, since_3y, "险"):
-                n = gtht.to_notice(rec, flag)
-                d = parse_date(n.publish_date)
-                if d and is_same_project(cur_title, cur_purchaser, cur_date, n.title, n.purchaser, d, cfg):
-                    out.append(Candidate(d.isoformat(), n.title, n.url, kind, n.purchaser))
-    if source == "sse" or "证券交易所" in scope or "上交所" in scope:
-        if "sse_notices" not in cache:
-            sse_all = []
-            for idx in range(6):
-                page_url = sse.LIST_URL if idx == 0 else f"{sse.LIST_URL}s_list_{idx}.shtml"
-                resp = session.get(page_url)
-                if resp.status_code == 404:
-                    break
-                resp.raise_for_status()
-                resp.encoding = "utf-8"
-                sse_all.extend(sse.parse_notices(resp.text))
-            cache["sse_notices"] = sse_all
-        for n in cache["sse_notices"]:
-            d = parse_date(n.publish_date)
-            if d and d >= since_3y and is_same_project(cur_title, cur_purchaser, cur_date, n.title, "上海证券交易所", d, cfg):
-                out.append(Candidate(d.isoformat(), n.title, n.url, classify_kind(None, n.title), "上海证券交易所"))
+    for spec in SPECIFIC_COLLECTORS:
+        if spec.matches(source, scope):
+            out.extend(spec.collector(session, source, cur_title, cur_purchaser, cur_date, since_3y, cfg, cache))
     return out
 
 

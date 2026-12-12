@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 
 from ..config import Config
 from ..models import Notice
+from ._common import remember_seen
 
 NAME = "上海农商银行·供应商门户"
 REGION_SCOPED = True
@@ -54,7 +55,8 @@ def _items(html: str) -> list[tuple[str, str, str, str]]:
 
 
 def fetch(session, cfg: Config, since: date, state: dict, dry_run: bool = False) -> list[Notice]:
-    seen = set(state.get("seen", []))
+    prev_seen = list(state.get("seen", []))
+    seen = set(prev_seen)
     rows: list[tuple[str, str, str, str]] = []
     for page in range(MAX_PAGES):
         url = LIST_URL if page == 0 else urljoin(BASE, f"/cms/cmscaigougg/index_{page + 1}.html")
@@ -73,7 +75,7 @@ def fetch(session, cfg: Config, since: date, state: dict, dry_run: bool = False)
         if seen:
             log.warning("翻了 %d 页还没翻到上次看过的位置，中间可能有遗漏", MAX_PAGES)
 
-    state["seen"] = list(dict.fromkeys([sid for sid, _, _, _ in rows] + list(seen)))[:REMEMBER]
+    state["seen"] = remember_seen((sid for sid, _, _, _ in rows), prev_seen, REMEMBER)
     return [
         Notice(
             source="srcb",

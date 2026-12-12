@@ -15,6 +15,7 @@ from datetime import date
 
 from ..config import Config
 from ..models import Notice
+from ._common import format_budget
 
 NAME = "上海城投集团·招采服务平台"
 REGION_SCOPED = True  # 城投集团及下属单位都在上海
@@ -26,17 +27,6 @@ LIST_URL = BASE + "/fcb/fcsrm/announcement/announcement.html"
 API = BASE + "/fcsrm/fcb/bid/open/notice/supplier/queryPage"
 PAGE_SIZE = 100
 MAX_PAGES = 5
-
-
-def _budget(raw) -> str | None:
-    """预算金额（元）→「76万元」。"""
-    if raw in (None, ""):
-        return None
-    try:
-        yuan = float(raw)
-    except (TypeError, ValueError):
-        return str(raw)
-    return f"{yuan / 10000:g}万元" if yuan >= 10000 else f"{yuan:g}元"
 
 
 def _post(session, current: int) -> tuple[list[dict], int]:
@@ -80,7 +70,7 @@ def _notice(rec: dict) -> Notice:
         region="上海",
         kind="other",  # 让主流程按标题/公告类型归类（「公开招标」「询价比选」都会归为 tender）
         extra={
-            "budget": _budget(rec.get("budgetAmount")),
+            "budget": format_budget(rec.get("budgetAmount")),
             "deadline": (rec.get("bidEndTime") or "")[:16] or None,
         },
     )

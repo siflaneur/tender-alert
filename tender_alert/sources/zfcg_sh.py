@@ -15,6 +15,7 @@ from urllib.parse import quote
 
 from ..config import CST, Config, now_cst
 from ..models import Notice
+from ._common import format_budget
 
 NAME = "上海政府采购网"
 REGION_SCOPED = True
@@ -81,17 +82,6 @@ def _ms(ms, fmt: str = "%Y-%m-%d %H:%M") -> str | None:
     return datetime.fromtimestamp(int(ms) / 1000, tz=CST).strftime(fmt)
 
 
-def _budget(raw: str | None) -> str | None:
-    """「2500000元」→「250万元」。"""
-    if not raw:
-        return None
-    m = re.fullmatch(r"([\d.]+)\s*元", raw.strip())
-    if not m:
-        return raw
-    yuan = float(m.group(1))
-    return f"{yuan / 10000:g}万元" if yuan >= 10000 else f"{yuan:g}元"
-
-
 def _detail_url(rec: dict) -> str:
     url = f"{BASE}/site/detail?categoryCode={rec.get('firstCode') or 'ZcyAnnouncement'}"
     if rec.get("parentId"):
@@ -152,7 +142,7 @@ def to_notice(rec: dict, label: str) -> Notice:
         notice_type=path[-1] if path else label,
         region=rec.get("districtName") or None,
         extra={
-            "budget": _budget(rec.get("budgetPrice")),
+            "budget": format_budget(rec.get("budgetPrice")),
             "deadline": _ms(rec.get("bidOpeningTime")),
         },
     )

@@ -6,11 +6,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .models import NoticeKind
+
 ROOT = Path(__file__).resolve().parent.parent
 
 CST = timezone(timedelta(hours=8))
 
-ALL_KINDS = ["tender", "correction", "result", "intent", "other"]
+ALL_KINDS = [k.value for k in NoticeKind]
 
 
 def now_cst() -> datetime:
@@ -47,7 +49,7 @@ class Config:
         return ALL_KINDS if self.archive else self.kinds
 
 
-@dataclass
+@dataclass(slots=True)
 class MailSettings:
     host: str
     port: int
@@ -60,9 +62,18 @@ class MailSettings:
         return bool(self.host and self.user and self.password and self.to)
 
 
-def load_config(path: Path = ROOT / "config.toml") -> Config:
+def load_config(path: Path = ROOT / "config.toml", local_path: Path | None = None) -> Config:
     with open(path, "rb") as f:
         raw = tomllib.load(f)
+    override_path = local_path if local_path is not None else (ROOT / "config.local.toml" if path == ROOT / "config.toml" else None)
+    if override_path is not None and override_path.exists():
+        with open(override_path, "rb") as f:
+            override = tomllib.load(f)
+        for sec, val in override.items():
+            if isinstance(raw.get(sec), dict) and isinstance(val, dict):
+                raw[sec] = {**raw[sec], **val}
+            else:
+                raw[sec] = val
     flt, src, alert = raw["filter"], raw["sources"], raw.get("alert", {})
     return Config(
         keywords=flt["keywords"],

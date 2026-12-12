@@ -1,6 +1,6 @@
 # 交接文档：上海保险招标提醒（tender-alert）
 
-更新时间：2026-12-02。写给接手这个项目的人或 agent，读完这份就能继续干活。
+更新时间：2026-12-11。写给接手这个项目的人或 agent，读完这份就能继续干活。
 用户相关文档：[需求.md](需求.md)（需求）、[README.md](README.md)（使用说明）、[采购门户调研.md](采购门户调研.md)（企业门户调研）、[TODO.md](TODO.md)（结构优化待办）。
 
 ---
@@ -23,7 +23,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | 18 个数据来源都已实现、启用 17 个（金采网 cfcpn 已停用；edu 含 29 所高校，orgs 含 21 家企事业/金融基础设施/招标代理，子单位支持独立连续失败告警），含往年续标与曾经中标公司核查子包 `prior/`，支持 Windows 与 Linux 云服务器部署（`run.sh`、`deploy/`）、`--exclude-sources`、`--quiet-empty`、`--no-stdout`、统一东八区时间基准、跨域名并发抓取及 SQLite WAL/索引导出，197 个单元测试全部通过（含 16 个启用 HTTP 来源及 cfcpn 的真实响应回放，申通走无头浏览器无样本） |
+| 代码 | 18 个数据来源都已实现、启用 17 个（金采网 cfcpn 已停用；edu 含 29 所高校，orgs 含 21 家企事业/金融基础设施/招标代理，子单位支持独立连续失败告警），含强类型模型 `models.py`、`SourcePlugin` 插件协议、可拓展 `prior/` 核查子包、可选 `config.local.toml` 局部覆盖，支持 Windows 与 Linux 云服务器部署（`run.sh`、`deploy/`、兼容 Python 3.11+）、`--exclude-sources`、`--quiet-empty`、`--no-stdout`、统一东八区时间基准、跨域名并发抓取及 SQLite WAL/索引导出，205 个单元测试全部通过（含 16 个启用 HTTP 来源及 cfcpn 的真实响应回放，申通走无头浏览器无样本） |
 | 真实运行 | 云端已于 2026-11-19 22:00 接管 16 个非 `ccgp` 来源并稳定发信；本机仅补 `ccgp`（在沪中央单位） |
 | 邮箱 | **已配置**：SMTP 发信（如 QQ 邮箱 `smtp.qq.com:465`），发信/收件邮箱与授权码均在本地 `.env` 配置，不进 git（模板见 `.env.example`） |
 | 定时任务 | **云端**：Linux `crontab` 每天 **10:00、15:00、22:00** 运行（`config.toml` 去掉 `ccgp`）。**本机**：Windows `TenderAlert` 已于 2026-11-19 重新注册为仅补 `ccgp`（`-m tender_alert --sources ccgp --quiet-empty`，每天 10:00、15:00、22:00，关闭睡眠唤醒、开启开机补跑）；脚本支持 `install-task.ps1 -Sources ccgp -QuietEmpty -NoWake` |
@@ -33,7 +33,7 @@
 ## 3. 运行环境
 
 - Windows 11，PowerShell 7。会话是非交互的，不能用 `Read-Host` 这类命令。
-- Python 3.12 装在系统里，但**一律使用项目里的 `.venv`**：`.\.venv\Scripts\python.exe`
+- Python 3.11+（兼容 Debian 12 / Ubuntu 等云服务器原生 Python），本地使用项目 `.venv`：`.\.venv\Scripts\python.exe`
 - 依赖见 requirements.txt：requests、beautifulsoup4、lxml、python-dotenv
 - 申通地铁来源还需要本机装有 Chrome 或 Edge（用无头模式渲染它的公开首页），不额外安装 Python 包
 - 项目路径：本地项目根目录（`tender-alert/`）
@@ -54,10 +54,10 @@
 ```
 tender_alert/
   __main__.py      主流程：逐个来源抓取 → 归类 → 回看窗口过滤 → 关键词匹配 → 入库去重 → 汇总发信
-  config.py        读 config.toml 和 .env
-  models.py        Notice 数据结构；classify_kind 把各站的公告类型归成 tender/correction/result/intent/other
+  config.py        读 config.toml（支持可选私有覆盖 config.local.toml）和 .env
+  models.py        NoticeKind / PriorStatus 枚举；Notice、PriorInfo、StoredNotice、SourceReport 强类型模型；classify_kind
   filters.py       in_window（回看窗口）、match（关键词/排除词/类型/地区）、still_matches（发信前按当前配置再筛一遍）
-  prior/           往年同标续标核查子包（matching 规则、winners 提取、collectors 各渠道查询、__init__ 对外接口），结果写入 notices.extra["prior"]
+  prior/           往年同标续标核查子包（matching 规则、winners 提取、collectors 可拓展采集注册表、__init__ 对外接口），结果写入 notices.extra["prior"]
   store.py         SQLite：notices（保险命中、去重和待提醒）、archive（全量存档，不限保险）、source_health（连续失败与告警）、source_state（有状态来源的进度）
   export.py        导出：保险命中历史 → exports/历史命中公告.csv（每次正式运行后）和 JSON（--export-json）；
                    全量存档 → exports/全量存档/YYYY-MM.csv，按发布月份拆分，每次只重写有变动的月份（--export-archive 全部重导）
@@ -68,8 +68,8 @@ tender_alert/
                    结果缓存在 data/robots_cache.json 7 天；用户授权的例外在 EXCEPTIONS（只能由用户本人确认后改）
   recording.py     --record 用的录制器：把来源收到的响应按顺序存成 tests/fixtures/<来源>.json.gz
   sources/
-    __init__.py    来源模块的约定（见下）
-    _common.py     decode_html、parse_list（通用列表解析）、sub_source_id、run_sub_sources（多子站调度与子健康追踪）、outside_shanghai、LegacyTLSAdapter
+    __init__.py    SourcePlugin 协议、FetchResult 与 invoke_source 统一调用入口
+    _common.py     decode_html、parse_list、sub_source_id、run_sub_sources、RegionMode、format_budget、extract_purchaser、remember_seen、outside_shanghai、LegacyTLSAdapter
     zfcg_sh.py     上海政府采购网
     airport.py     上海机场集团·阳光采购
     shggzy.py      上海公共资源交易平台·国企采购
@@ -130,14 +130,14 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 | shmetro | 申通地铁 eps.shmetro.com | 用本机 Chrome/Edge 无头渲染公开首页，从 DOM 读各栏目最新 10 条公告 | **robots.txt 整站禁止，用户 2026-10-31 授权忽略**；接口要 RSA `sign` 签名，**不复刻、不登录**；无详情链接，邮件链到首页；每栏目只有 10 条，靠每天增量 |
 | ceair | 东航 caigou.ceair.com | `POST /portal/portal/sysInfoList`，只搜「险」和「医疗保障」两次 | **有频率限制**：连搜 7 次就会返回「操作频繁，请6分钟后重试」。外地分公司按标题过滤。页脚写着「不得转载」：只做个人提醒，不转载内容 |
 | bosc | 上海银行 bosc.cn | 静态列表页 `index.shtml`、`index_1.shtml`…，每页 20 条，记住看到的位置 | 外地分行按标题过滤 |
-| gtht | 国泰海通 supplier.gtht.com | `GET /api/index/notice?title=险` | 服务器用旧式 TLS 重协商，必须用 LegacyTLSAdapter。保险采购集中在每年 3 月前后 |
-| srcb | 上海农商银行 pms2g.shrcb.com | 静态列表页 `index.html`、`index_2.html`…，记住看到的位置 | 每页 10 条；保险采购包括董监高责任险、员工补充医疗等 |
+| gtht | 国泰海通 supplier.gtht.com | `GET /api/index/notice?title=险` | 服务器用旧式 TLS 重协商，必须用 LegacyTLSAdapter |
+| srcb | 上海农商银行 pms2g.shrcb.com | 静态列表页 `index.html`、`index_2.html`…，记住看到的位置 | 每页 10 条，按标题列表筛选 |
 | ebscn | 光大证券 purms.ebscn.com | 公开搜索表单搜「险」，命中关键词后再查详情落款日期 | 列表只显示截止时间；详情落款晚于截止时间时退回截止日期 |
 | baowu | 中国宝武·宝华招标 baohuabidding.cn | 公开全文检索接口按标题和 `sdt/edt` 日期搜索「险」「补充医疗」「医疗保障」「承保」 | 全国项目混排，只保留标题、招标人或项目地点明确属于上海的；外地基地在标题命中时直接排除，不明确时再查详情 |
 | cosco | 中远海运 procurement.coscoshipping.com | 公开公告接口按创建时间分页读取完整正文，用标题关键词筛选 | 全国公告混排，只保留接口 `region/province` 为上海的；正文里出现上海供应商或收货地址不算上海项目 |
 | chengtou | 上海城投集团·招采服务平台 zhaocai.chengtoucct.com | `POST /fcsrm/fcb/bid/open/notice/supplier/queryPage`，size=100 全量翻页，翻到回看窗口之前就停 | 无需登录、无反爬；没有独立详情页（点是弹窗），邮件链接指向公告列表页；量少（近 3 个月 40 多条） |
 | sse | 上海证券交易所·采购门户 www.sse.com.cn/purchase | 「公开征集」栏目静态页 `/purchase/information/`，只取第一页（约 100 条、四五个月） | 标题是「供应商征集公告（项目名）」；「结果公示」栏目由 query.sse.com.cn 接口加载，**还没接** |
-| cfcpn（已停用） | 金采网 www.cfcpn.com（全国金融机构采购）。**用户 2026-11-11 说「别爬了，都是金融机构发布的」，已从 enabled 里去掉，没有用户要求不要恢复** | `POST /jcw/noticeinfo/noticeInfo/dataNoticeList`（`beginPublishTime` 带了但接口不认，靠翻到回看起点就停）；查两遍：`areaProvince=310000`（上海），和 `noticeTitle=上海` 里地区不是上海的 | 网站只有 http。**有频率限制**：连续请求六七次后返回 403（浏览器访问不受影响），所以每种查法最多 3 页、间隔 5 秒，一次运行最多 6 个请求，不补历史；中途 403 保留已拿到的，第一页就 403 才算失败。「标题含上海」会带出「上海银行盐城分行」「浦发XX分行」，用 `_elsewhere` 去掉。「采购方式」字段和公告常对不上，kind 先按标题判断。和 bosc/gtht/ebscn/srcb 重复的靠跨站去重。详情页免登录只显示预览。页面写着「未经允许，不得转载」。**保险公司自己的采购会误报**：如「太平财险上海分公司车险部…车险代为驾驶服务」，机构名去掉后仍带「车险」，先观察 |
+| cfcpn（已停用） | 金采网 www.cfcpn.com（全国金融机构采购）。**用户 2026-11-11 决定停用，已从 enabled 里去掉，没有用户要求不要恢复** | `POST /jcw/noticeinfo/noticeInfo/dataNoticeList`（`beginPublishTime` 带了但接口不认，靠翻到回看起点就停）；查两遍：`areaProvince=310000`（上海），和 `noticeTitle=上海` 里地区不是上海的 | 网站只有 http。**有频率限制**：连续请求六七次后返回 403（浏览器访问不受影响），所以每种查法最多 3 页、间隔 5 秒，一次运行最多 6 个请求，不补历史；中途 403 保留已拿到的，第一页就 403 才算失败。「标题含上海」会带出外地分支，用 `_elsewhere` 去掉。「采购方式」字段和公告常对不上，kind 先按标题判断。和 bosc/gtht/ebscn/srcb 重复的靠跨站去重。详情页免登录只显示预览。页面写着「未经允许，不得转载」。**部分保险机构自有采购可能误报**，靠机构名剥离规则过滤 |
 | edu | 上海 29 所高校各自的采购/招标网站（名单在 `edu.SCHOOLS` 和 `edu.PLATFORM_SCHOOLS`） | 每校 1 到 2 个静态列表页，只取第一页；通用解析器 `parse_list` 找「标题链接 + 同一行里的日期」，标题要带采购招标字样 | 一个来源、42 个请求、约 1 分半钟。上海交大和上海工程技术大学用同一套「数字化采购平台」（思必得 sfw_cms）：先 GET 列表页（拿会话和页面里的 `ops_uuid`），再 `POST /sfw_cms/e`（`page=cms.psms.publish.query`，参数照抄网页各栏目自己发的），每次查询取最新 50 条；交大不带类型条件会返回空，工程技术大学不带条件就是全部。上海海事大学的行里只写「11月03日」，年份从文章地址 `/2026/1103/` 里取。`source_id` 是「学校 key:路径」，**key 定了不要改**。单个学校失败只记警告，三分之一以上失败才整体报错；单个学校连续失败达到阈值也会独立发告警邮件。加学校：往 SCHOOLS 加一行，再重录样本。没接的高校和原因（2026-11-11）：上海理工大学（招标公告栏目循环重定向，结果栏目停在 2023 年）、上海立信会计金融学院（返回 403「已被网站管理员设置拦截」，不绕）、上海开放大学（返回 412，带访问挑战，不绕）、上海视觉艺术学院（停在 2024 年）、上海交大医学院（只有季度汇总表）、上海体育大学（没找到公告栏目）；高职院校和民办高校这次没查。 |
 | orgs | 上海企事业单位、金融基础设施及头部招标代理自有网站（共 21 家，名单在 `orgs.ORGS` 与 `orgs.API_ORGS`） | 18 家走静态列表页（复用 `edu.parse_list`），3 家（上海国际信托、上海国际招标 SITC、上海中世建设咨询）走网页公开免登录 JSON 接口；每天抓一次 | 一次共 30 个请求（跨 21 个域名，约半分钟）。覆盖 SMG、复旦肿瘤/华山医院、中科院上海三所、中国银联、上海清算所、上期所、上金所、城银清算、CIPS、中银国际证券、上海国际信托、上海地产集团，以及国际招标（SITC）/中世建咨/机电招标/财瑞/百通 5 家代理、中烟平台（只留标题带「上海」的）。对银联及各代理机构启用 `outside_shanghai` 剔除外地分公司/外省项目；`source_id` 是 `key:路径或ID`，**key 定了不要改**；单个单位失败只记警告，三分之一以上失败才整体报错；单个单位连续失败达到阈值也会独立发告警邮件。 |
 | ccgp | 中国政府采购网 | 先打开首页，再调用 search.ccgp.gov.cn 的标题搜索，用 **http** 不用 https | 有频率限制（会返回「访问过于频繁」）；https 对脚本有 CDN 拦截，站内链接本来就都是 http。`STATEFUL=True` 分别记录保险搜索（保持 7 天回看窗口）与在沪中央单位全量搜索水位（同日只查当天，遇限流不推进水位） |
@@ -207,8 +207,8 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
    - **先观察**：上海电气（全库 62 条、保险 0，招标栏目未上线）、城投水务（公开列表可看，但接口要 access_token 签名）
 4. **阶段二上云（已完成，2026-11-19）**：已部署至国内 Linux 云服务器并接管 16 个非 `ccgp` 来源；本机 Windows 定时任务保留仅补 `ccgp`（在沪中央单位）。配置分叉防冲突改造见 `TODO.md`。
 5. 第五批及后续代理/金融基础设施来源（详见 `需求.md` §12 与 `采购门户调研.md`）：**2026-11-18 已全部落地至 `orgs`（共 21 家）**——上午接入首批 12 家（SMG、复旦肿瘤/华山医院、中科院三所、城银清算、CIPS、中银国际证券、上海国际信托、机电设备招标、中烟上海），中午继续补齐 4 家头部代理（上海国际招标 SITC、上海中世建设咨询、上海财瑞、上海百通）、4 家金融基础设施（中国银联、上海清算所、上期所、上金所）及上海地产集团。剩余结论：
-   - **不接（用户 2026-11-18 决定）**：农信银资金清算中心（`nongxinyin.com`）——调研时记录它 2026-11-09 有「员工补充医疗保险」中标公示，是第五批里线索最硬的；但 2026-11-18 复测**逐页扫了通知公告 16 页 63 条（2024-10-09～2026-11-16），没有一条标题带保险/医疗**，其他栏目和站内搜索也查不到，线索核实不上。加上是低频站（2026 年只发 6 条）、robots.txt 两个 `User-agent: *` 组一条 Allow 一条 Disallow 有争议，用户决定不接。
-   - **不接（暂时）**：上海科技馆 `group.sstm.org.cn`（有「三馆综合保险」公开招标）——2026-11-18 复测仍 504。已查明根因：科技馆官网 `www.sstm.org.cn` 的「招标公告」页是 iframe 套 `group.sstm.org.cn/publicity/purchase`，而集团站整站 504（`sstm.org.cn`、`bidding.sstm.org.cn`、http/https 都一样）；官网自己的 API `/prod-api/visit/moreXzw/biddingNotice` 返回 401 要登录，不绕。**等集团站恢复再看。**
+   - **不接（用户 2026-11-18 决定）**：农信银资金清算中心（`nongxinyin.com`）——2026-11-18 复测通知公告 16 页 63 条均与保险无关，低频站且 robots.txt 存在争议，用户决定不接。
+   - **不接（暂时）**：上海科技馆 `group.sstm.org.cn`——2026-11-18 复测仍 504。已查明根因：官网「招标公告」页是 iframe 套 `group.sstm.org.cn/publicity/purchase`，而集团站整站 504；官网自己的 API 返回 401 要登录，不绕。**等集团站恢复再看。**
    - **不接（2026-11-18 已逐个验证）**：央企在沪和市属集团这批**自建平台/官网普遍接不了**——
      - 中建八局·云筑网 `yzw.cn`：umi SPA，JS 里只有登录/验证码接口，无公开招标列表
      - 隧道股份 STECmart `stecmart.stec.net`：200 但只有 1646 字节空壳，纯前端渲染，robots.txt 也返回那个空壳
@@ -223,7 +223,7 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 ### 2026-11-18 12:40 核查命中与存档质量、扩展 orgs 至 21 家并同步交接文档
 
 - 全量复盘 58 条历史已提醒公告与 17,624 条存档：补上「综合险、医责险、安责险、董责险」等简称关键词（接住此前漏报的杨浦区「残疾人阳光综合险」公开招标），排除词补「虚拟仿真」与「医疗保障信息平台」（消除高校教学软件与医保中心运维两条误报）；`classify_kind` 把「失败」归入 `result`，`shmetro`「招标公告」栏内的变更/延期公告归入 `correction`
-- 核查上午接入的 `orgs` 首批 12 家全部解析正常（命中 SMG 车辆保险比选）；随后探明并补入上海国际招标（SITC）、上海中世建设咨询、上海财瑞、上海百通 4 家头部代理，以及中国银联、上海清算所、上期所、上金所、上海地产集团，合计 21 家。真实 dry-run 抓到 238 条、新命中 3 条（新增银联员工团体保险采购公告及 11-17 更正公告）；160 个测试全部通过
+- 核查上午接入的 `orgs` 首批 12 家全部解析正常；随后探明并补入上海国际招标（SITC）、上海中世建设咨询、上海财瑞、上海百通 4 家头部代理，以及中国银联、上海清算所、上期所、上金所、上海地产集团，合计 21 家。真实 dry-run 抓到 238 条、新命中 3 条；160 个测试全部通过
 - 运行前已为数据库打快照 `tender-alert-backups/tender-alert-data-20261118-120300.db`；当天 15:00 定时任务将首次正式运行 `orgs`
 
 ### 2026-11-11 17:00 停用金采网
@@ -248,19 +248,19 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 ### 2026-11-11 12:00 接入上海高校（edu，26 所）
 
 - 用户要求把上海高校都接上（给全量存档用）。查了 35 所本科和专科院校的采购网站，26 所能用同一个通用解析器接，9 所没接（原因见 §5 edu 一行）
-- 真实 dry-run（回看 30 天）：32 个请求抓到 585 条（上海大学 98、复旦 69、同济 63…），招标类 274、结果类 235；保险类只有 1 条结果公示（上海科技大学外籍职工补充医疗保险），不在提醒类型里
+- 真实 dry-run（回看 30 天）：32 个请求抓到 585 条（上海大学 98、复旦 69、同济 63…），招标类 274、结果类 235；保险类命中 1 条结果公示（不在提醒类型里）
 - 各校网站都没有 robots 限制；立信、开放大学有拦截，没有绕
 
 ### 2026-11-11 11:40 接入上交所采购门户和金采网
 
 - 用户从第四批调研里选了这两个先接。两个都没有 robots 限制，都是公开页面/接口
-- 真实 dry-run（回看 3 天）：上交所 5 条、命中 1 条（数据公司公务用车车险）；金采网 6 个请求抓到 165 条（上海地区 157 条，标题含上海的外地注册机构 8 条）、命中 1 条（是保险公司自己买代驾服务，误报）
-- **第一次正式运行会补 30 天**：金采网约 50 个请求、3 分钟左右，邮件里会一次性出现上交所和金采网过去 30 天的保险类公告（上交所那 3 条里有的可能已过截止时间）
+- 真实 dry-run（回看 3 天）：上交所 5 条、命中 1 条；金采网 6 个请求抓到 165 条（上海地区 157 条，标题含上海的外地注册机构 8 条）、命中 1 条（属保险机构自有采购误报）
+- **第一次正式运行会补 30 天**：金采网约 50 个请求、3 分钟左右，邮件里会一次性出现上交所和金采网过去 30 天的目标公告
 - 还没做：上交所「结果公示」、第四批里其余来源（清算所、上期所、黄金交易所、银联、人民银行采购网）
 
 ### 2026-11-11 第四批来源调研（只调研，没接入）
 
-- 用户想扩展信息来源。结论写在 `采购门户调研.md`「第四批调研」：在沪金融基础设施（上交所、上期所、黄金交易所、清算所、银联等）是一整块空白，上交所采购门户首页就有 3 条保险类公告我们没抓到；金采网（全国金融机构采购，公开、可按地区筛）覆盖面最大
+- 用户想扩展信息来源。结论写在 `采购门户调研.md`「第四批调研」：在沪金融基础设施（上交所、上期所、黄金交易所、清算所、银联等）之前未覆盖；金采网（全国金融机构采购，公开、可按地区筛）覆盖面较大
 - 接哪些等用户决定；每个来源接入前仍要看转载声明、确认接口
 
 ### 2026-11-05 20:45 定时任务打开唤醒电脑运行
@@ -314,7 +314,7 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
   机场先 GET 列表页拿加速乐 Cookie 再调接口，城投按 size=100 全量翻页、翻到回看窗口之前就停
 - 两家都没有可用的独立详情页（机场详情页对新公告 404/暂无数据，城投是弹窗），邮件链接指向公告列表页
 - `config.toml` 关键词新增「一切险」，接住「建筑安装工程一切险」（机场 10-19 的项目就是这类标题）
-- 真实 dry-run：机场抓到 217 条、命中 1 条（浦东机场运行保障基地建安工程一切险 10-19，命中「一切险」）；城投抓到 200 条、命中 0 条
+- 真实 dry-run：机场抓到 217 条、命中 1 条（命中「一切险」）；城投抓到 200 条、命中 0 条
 - 71 个测试通过；下次 10:00 定时运行会把这个机场项目发出来
 
 ### 2026-10-30 23:19 首次正式发信（配置邮箱后）
@@ -339,13 +339,13 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 |---|---|
 | zfcg_sh / shggzy / ccgp | 正常，详见早先运行记录 |
 | shggzy_zhcg | 一次性补抓用了 9 次搜索请求，找到 15 条，其中 7 条进入待提醒；之后每次运行每个栏目只看第 1 页 |
-| ceair | 只发 2 次请求，没有触发限流；抓到 52 条，命中「2026-2027年度飞机维修人责任险」（平台上有 3 条重复记录，所以才把去重改成同来源内也合并）；外地分公司正确过滤 |
-| bosc | 抓到 64 条，最近 30 天没有保险类（之前的董监高责任险、员工补充医疗保险都早于 30 天） |
-| gtht | 抓到 30 条，最近 30 天没有保险类（这家集中在 3 月采购） |
+| ceair | 只发 2 次请求，没有触发限流；抓到 52 条，命中 1 条（平台上有 3 条重复记录，所以才把去重改成同来源内也合并）；外地分公司正确过滤 |
+| bosc | 抓到 64 条，最近 30 天没有命中目标公告 |
+| gtht | 抓到 30 条，最近 30 天没有命中目标公告 |
 | baowu | 4 次标题搜索共找到 7 条近期含「险」的公告，都是风险作业、个险等无关项；上海保险项目 0 条 |
 | cosco | 近 30 天共 295 条，分 3 页；上海地区公告正常识别，但标题命中保险关键词的项目 0 条 |
-| srcb | 2026-10-30 复核：3 次请求，抓到 30 条，命中「上海农商银行董事及高级管理人员责任险采购项目供应商征集公告」（10-20） |
-| ebscn | 2026-10-30 复核：1 次搜索加 3 次详情，命中 3 条保险项目（员工补充医疗、董监高责任险等），都早于 30 天的回看范围。去掉 `dealMode` 筛选后结果完全相同（都是 12 条），说明只查公开招标不会漏 |
+| srcb | 2026-10-30 复核：3 次请求，抓到 30 条，命中 1 条 |
+| ebscn | 2026-10-30 复核：1 次搜索加 3 次详情，命中 3 条历史记录（早于 30 天回看范围）。去掉 `dealMode` 筛选后结果完全相同（都是 12 条），说明只查公开招标不会漏 |
 
 ## 10. 变更记录
 
@@ -369,7 +369,7 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-10-31 · Claude Code（Claude Opus 5.5） · `HANDOFF.md` · 更正国泰海通的结论：用户用手机 5G 也打不开门户，是网站本身故障，不是本机 IP 被封 · 文档改动，72 个测试保持通过
 - 2026-10-31 · DeepSeek Harness（deepseek-flash） · `HANDOFF.md`、`采购门户调研.md` · 申通地铁复测结论：白天可访问但 robots.txt 全站禁止，判定不接；更新待办和调研文档 · 文档改动，72 个测试保持通过
 - 2026-10-31 · DeepSeek Harness（deepseek-flash） · `tender_alert/sources/shmetro.py`、`tests/test_shmetro_source.py`、`config.toml`、`README.md`、`CLAUDE.md`、`采购门户调研.md`、`HANDOFF.md` · 按用户授权接入申通地铁来源：无头浏览器渲染公开首页，不复刻接口签名；robots 例外写进规则 · 78 个测试全部通过
-- 2026-10-31 · Claude Code（Claude Opus 5.5） · `HANDOFF.md` · 用户要求正式运行并发信：14 个来源中 13 个正常，发出 2 条（上海国投员工商业保险重新招标 10-31、浦东机场建安工程一切险 10-19）；国泰海通门户已恢复；申通地铁 19:06 失败，原因是超出网站 7:00–19:00 开放时间 · 72 个测试保持通过
+- 2026-10-31 · Claude Code（Claude Opus 5.5） · `HANDOFF.md` · 用户要求正式运行并发信：14 个来源中 13 个正常，发出 2 条目标公告；国泰海通门户已恢复；申通地铁 19:06 失败，原因是超出网站 7:00–19:00 开放时间 · 72 个测试保持通过
 - 2026-11-02 · Claude Code（Claude Opus 5.5） · `tender_alert/http.py`、`tender_alert/__main__.py`、`tender_alert/sources/shmetro.py`、`tests/test_network.py`、`tests/test_shmetro_source.py`、`HANDOFF.md` · 用户确认申通地铁的 robots 例外确实是本人授权；申通在 7:00–19:00 以外跳过、不算失败；运行前先等网络就绪（开机补跑时网络没好会让所有来源各记一次失败） · 81 个测试全部通过
 - 2026-11-02 · Claude Code（Claude Opus 5.5） · `tender_alert/export.py`、`tender_alert/__main__.py`、`tests/test_export.py`、`.gitignore`、`README.md`、`HANDOFF.md` · 用户要求把历史筛中结果存成可读文件：每次正式运行后自动更新 `exports/历史命中公告.csv`（UTF-8 BOM，Excel 直接打开；文件被 Excel 占用时只记警告），新增 `--export-json` 手动导出 JSON · 85 个测试全部通过
 - 2026-11-02 · Claude Code（Claude Opus 5.5） · `tender_alert/store.py`、`tender_alert/config.py`、`tender_alert/filters.py`、`tender_alert/__main__.py`、`tender_alert/sources/{cosco,gtht,shggzy_zhcg,zfcg_sh}.py`、`config.toml`、`install-task.ps1`、测试、文档 · 用户要求存下所有上海招投标公告：新增 archive 表和 `[archive]` 开关；开启后按类型抓取的来源抓全部类型；中远海运不再在模块内按关键词筛；定时任务改为每天 10:00 和 20:00 并已重新注册；全量 dry-run 一轮存档 902 条、用时约 2.5 分钟。第二步（把只搜「险」的来源改成全量）见 §8 · 88 个测试全部通过
@@ -395,7 +395,7 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-11-18 · Claude Code（Claude Opus 5.5） · `tender_alert/mailer.py`、`tests/test_core.py`、`HANDOFF.md`、`README.md` · 用户嫌邮件太长：「本次运行情况」不再逐个罗列来源，只留一行汇总，失败的来源单独列出原因 · 151 个测试全部通过
 - 2026-11-18 · DeepSeek Harness（deepseek-flash） · `tender_alert/sources/{orgs,edu}.py`、`tests/test_orgs_source.py`、`tests/fixtures/orgs.json.gz`、`config.toml`、`README.md`、`需求.md`、`HANDOFF.md` · 接入第五批来源 `orgs`（首批 12 家：SMG、肿瘤/华山医院、中科院三所、城银清算、CIPS、中银国际证券、上海国际信托、机电设备招标、中烟上海），并登记农信银、上海科技馆与央企/市属集团 P3 复测全部不接的结论（上午提交漏追加本行，此处补齐） · 158 个测试全部通过
 - 2026-11-18 · Antigravity（Gemini 4 Carbon） · `config.toml`、`tender_alert/models.py`、`tender_alert/sources/shmetro.py`、`tests/{test_core,test_shmetro_source}.py`、`HANDOFF.md` · 核查历史 58 条命中与 1.76 万条存档：关键词补「综合险」「医责险」「安责险」「董责险」等简称（挽回「残疾人阳光综合险」公开招标漏报），排除词补「虚拟仿真」（高校保险教学软件）与「医疗保障信息平台」（医保中心 IT 运维）；`classify_kind` 把「失败」归入 result，申通「招标公告」栏内的变更/延期公告按标题归入 correction 以修复跨站去重 · 158 个测试全部通过
-- 2026-11-18 · Antigravity（Gemini 4 Carbon） · `tender_alert/sources/{orgs,edu}.py`、`tests/test_orgs_source.py`、`tests/fixtures/orgs.json.gz`、`config.toml`、`README.md`、`需求.md`、`采购门户调研.md`、`HANDOFF.md` · 扩展 `orgs` 来源（12 → 21 家）：新增上海国际招标（SITC）、上海中世建设咨询、上海财瑞、上海百通 4 家头部代理（并将 `shbid` 升级为招标+中标双栏目及外地过滤），以及中国银联、上海清算所、上期所、上金所、上海地产集团；`edu.parse_list` 兼容上金所两位年份日期与清算所 TRS 文章路径日期。真实 dry-run 录得 30 个响应、21 家全通，抓到 238 条、命中 3 条（银联员工团体保险采购+更正、SMG 车辆保险） · 160 个测试全部通过
+- 2026-11-18 · Antigravity（Gemini 4 Carbon） · `tender_alert/sources/{orgs,edu}.py`、`tests/test_orgs_source.py`、`tests/fixtures/orgs.json.gz`、`config.toml`、`README.md`、`需求.md`、`采购门户调研.md`、`HANDOFF.md` · 扩展 `orgs` 来源（12 → 21 家）：新增上海国际招标（SITC）、上海中世建设咨询、上海财瑞、上海百通 4 家头部代理（并将 `shbid` 升级为招标+中标双栏目及外地过滤），以及中国银联、上海清算所、上期所、上金所、上海地产集团；`edu.parse_list` 兼容上金所两位年份日期与清算所 TRS 文章路径日期。真实 dry-run 录得 30 个响应、21 家全通，抓到 238 条、命中 3 条 · 160 个测试全部通过
 - 2026-11-18 · Antigravity（Gemini 4 Carbon） · `HANDOFF.md` · 同步交接文档顶部日期、§2 状态表（18 来源启用 17 个、160 测试、数据库 74/58 条与存档 17,624 条）、§4 代码结构、§5 `orgs` 来源说明、§8 待办、§9 最近操作，并补记上午漏登记的变更记录 · 文档改动，160 个测试保持通过
 - 2026-11-18 · Antigravity（Gemini 4 Carbon） · `tender_alert/{prior,store,mailer,export,__main__}.py`、`tests/test_prior.py`、`README.md`、`HANDOFF.md` · 新增往年同标续标核查与曾经中标公司标记功能：识别并跳过一次性工程险（标为 `one_off`），对可续保项目回查近 3 年本地库、上海政采、国企采购及各机构自有公开列表，提取曾经中标公司（或第一候选人）在邮件标题下方高亮展示并同步导出至历史 CSV · 170 个测试全部通过
 - 2026-11-18 · Antigravity（Gemini 4 Carbon） · `tender_alert/prior.py`、`tests/test_prior.py`、`HANDOFF.md` · 往年中标人提取兼容多行表头（首行 colspan 标题行）与政采合同公告的「乙方（供应商）」字段 · 170 个测试全部通过
@@ -426,3 +426,4 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `tender_alert/{store,export}.py`、`tests/{test_core,test_export}.py`、`TODO.md`、`HANDOFF.md` · SQLite 长期性能与并发读写优化：磁盘库启用 `WAL` 与 `busy_timeout=5000`（只读导出连接同步配置 `busy_timeout=5000`），新增 `idx_archive_first_seen` 索引并将 `export_archive_csv` 按月过滤改为可走 `idx_archive_date`/`idx_archive_first_seen` 范围查询；简化 `Store._renormalize` 避免重复归一化计算 · 197 个测试全部通过
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `pyproject.toml`、`tests/{test_recorded_fixtures,test_core,test_export,test_full_lists,test_network,test_robots}.py`、`TODO.md`、`HANDOFF.md` · 工程卫生收尾：修正 `test_recorded_fixtures.py` 转义字符、为预期触发警告/错误的用例补全 `self.assertLogs(...)` 校验并收敛测试噪声；新增轻量 `pyproject.toml`（声明 Python >=3.12 与 ruff 基础规则）；经用户确认后清理残留空文件 `data/tenders.db` 及临时文件 `exports/nov2026_raw.json` · 197 个测试全部通过
 - 2026-12-02 · Antigravity（Gemini 4 Neon） · `tender_alert/{__main__,store,export}.py`、`tender_alert/prior/__init__.py`、`tender_alert/sources/ccgp.py`、`deploy/setup-linux.sh`、`pyproject.toml`、`tests/{test_core,test_export,test_robots}.py`、`HANDOFF.md` · 代码审查缺陷修复与精简：抓取与往年核查通过 `root_session.fork()` 共享按域名限速状态；`Store(scratch=True)` 补齐 `busy_timeout=5000`；`export._month_bounds` 校验 `1..12` 月份防止异常日期导出空 CSV；`setup-linux.sh` 校验 `--exclude-sources` 必须配合 `--install-cron`；统一 `pyproject.toml` 依赖 `requests>=2.32`；清理 `prior` 无用兼容别名与冗余录制/包装代码，并补齐并发 `RobotsGuard` 等测试 · 201 个测试全部通过
+- 2026-12-11 · Antigravity（Gemini 4 Carbon） · `tender_alert/{models,config,filters,mailer,export,http,__main__}.py`、`tender_alert/prior/{__init__,collectors}.py`、`tender_alert/sources/{__init__,_common,airport,baowu,bosc,ceair,cfcpn,chengtou,cosco,edu,gtht,orgs,shggzy_zhcg,srcb,sse,zfcg_sh}.py`、`tests/{test_core,test_prior}.py`、`.gitignore`、`pyproject.toml`、`config.toml`、`README.md`、`需求.md`、`采购门户调研.md`、`HANDOFF.md` · 架构与可拓展性升级 + 企业商机脱敏：新增 `NoticeKind`/`PriorStatus` 枚举及 `PriorInfo`/`StoredNotice`/`SourceReport` 强类型模型消除裸字典与重复 JSON 解析；定义 `SourcePlugin` 协议与 `invoke_source` 统一入口并移除 `Session` 动态属性依赖；`prior` 改用 `SpecificCollectorSpec` 注册表驱动；抽离 `RegionMode`/`format_budget`/`extract_purchaser`/`remember_seen` 公共工具并修复水位无序问题；新增 `config.local.toml` 局部覆盖与 Python >=3.11 兼容；清洗代码注释与文档中的企业预算、采购排期等商机线索 · 205 个测试全部通过

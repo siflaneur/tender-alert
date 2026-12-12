@@ -2,7 +2,7 @@ import re
 from datetime import date, timedelta
 
 from .config import Config
-from .models import Notice
+from .models import Notice, StoredNotice
 
 # 名称里带「保险」但不是在采购保险的机构，匹配关键词前先去掉，例如：
 #   中国大地财产保险股份有限公司…硬件项目招标公告（保险公司自己采购别的东西）
@@ -55,8 +55,9 @@ def in_region(notice: Notice, cfg: Config, region_scoped: bool) -> bool:
 
 def still_matches(row, cfg: Config) -> bool:
     """已存下但还没提醒的公告，按当前配置再筛一遍，让调过的类型、排除词、关键词立刻生效。"""
-    if row["kind"] not in cfg.kinds:
+    notice = StoredNotice.coerce(row)
+    if notice.kind not in cfg.kinds:
         return False
-    if any(w in row["title"] for w in cfg.exclude):
+    if any(w in notice.title for w in cfg.exclude):
         return False
-    return any(k in cfg.keywords for k in row["keywords"].split(","))
+    return any(k in cfg.keywords for k in notice.keywords)

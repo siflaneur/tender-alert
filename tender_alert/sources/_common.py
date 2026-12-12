@@ -1,11 +1,14 @@
 """各来源与往年核查共用的网页解码、HTML 列表解析、多子站调度及地区过滤工具。"""
 
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from datetime import date
+from enum import StrEnum
 import logging
 import re
 import ssl
-from datetime import date
+from typing import NamedTuple
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
@@ -73,6 +76,77 @@ class LegacyTLSAdapter(HTTPAdapter):
         ctx.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
         kwargs["ssl_context"] = ctx
         return super().init_poolmanager(*args, **kwargs)
+
+
+class RegionMode(StrEnum):
+    """多子站来源的标题地区过滤策略。"""
+
+    NONE = "none"
+    REQUIRE_SHANGHAI = "require_shanghai"
+    LOCAL = "local"
+
+    @classmethod
+    def coerce(cls, value: "RegionMode | bool | str") -> "RegionMode":
+        if isinstance(value, cls):
+            return value
+        if value is True:
+            return cls.REQUIRE_SHANGHAI
+        if value is False:
+            return cls.NONE
+        return cls(str(value))
+
+    def allows(self, title: str) -> bool:
+        if self == RegionMode.REQUIRE_SHANGHAI:
+            return "上海" in title
+        if self == RegionMode.LOCAL:
+            return not outside_shanghai(title)
+        return True
+
+
+_BUDGET_NUM_RE = re.compile(r"([\d.]+)(?:\s*元)?")
+_COMMON_PURCHASER_RE = re.compile(
+    r"(?:项目)?(?:招标人|采购人)(?:为|是|[:：])\s*([^\s。；;，,]{2,80})"
+)
+
+
+def format_budget(raw) -> str | None:
+    """把「2500000元」或数字金额统一格式化成「250万元」/「500元」。"""
+    if raw in (None, ""):
+        return None
+    if isinstance(raw, (int, float)):
+        yuan = float(raw)
+    else:
+        text = str(raw).strip()
+        if not text:
+            return None
+        m = _BUDGET_NUM_RE.fullmatch(text)
+        if not m:
+            return text
+        try:
+            yuan = float(m.group(1))
+        except ValueError:
+            return text
+    return f"{yuan / 10000:g}万元" if yuan >= 10000 else f"{yuan:g}元"
+
+
+def extract_purchaser(text: str) -> str | None:
+    """从纯文本正文中提取招标人/采购人名称。"""
+    m = _COMMON_PURCHASER_RE.search(text or "")
+    return m.group(1).strip(" ：:，,") if m else None
+
+
+def remember_seen(new_ids: Iterable[str], previous: Iterable[str], limit: int) -> list[str]:
+    """合并本轮新抓到的 ID 与历史水位 ID，去重并保留最新顺序后截断至 limit。"""
+    return list(dict.fromkeys([*new_ids, *previous]))[:limit]
+
+
+class SubJob(NamedTuple):
+    """多子站来源中的单个子站抓取任务。"""
+
+    key: str
+    label: str
+    func: Callable
+    args: tuple = ()
 
 
 _URL_DATE_RE = re.compile(r"/(?:t)?(20\d{2})/?(\d{2})(\d{2})(?:_|/)")  # 文章地址里的发布日期：/2026/1103/ 或 /t20261118_
@@ -196,7 +270,7 @@ def sub_source_id(key: str, url: str) -> str:
 SUB_SOURCE_WORKERS = 5
 
 
-def run_sub_sources(source: str, session, jobs: list[tuple], since: date,
+def run_sub_sources(source: str, session, jobs: list[SubJob] | list[tuple], since: date,
                     logger: logging.Logger, unit_noun: str = "个单位") -> list[Notice]:
     """执行多子站来源（edu / orgs）的任务，独立记录子健康状态并在失败达 1/3 时整体报错。
 

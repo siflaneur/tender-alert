@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup
 
 from ..config import Config, today_cst
 from ..models import Notice
+from ._common import extract_purchaser
 
 NAME = "中远海运·集团采购信息系统"
 REGION_SCOPED = True
@@ -30,9 +31,6 @@ MAX_PAGES = 20
 log = logging.getLogger(__name__)
 
 _DATE_RE = re.compile(r"^20\d{2}-\d{2}-\d{2}$")
-_PURCHASER_RE = re.compile(
-    r"(?:项目)?(?:招标人|采购人)(?:为|是|[:：])\s*([^\s。；;，,]{2,80})"
-)
 
 
 def _post(session, page: int, since: date, today: date) -> tuple[int, list[dict]]:
@@ -102,8 +100,7 @@ def _region(row: dict) -> str | None:
 
 def _purchaser(row: dict) -> str | None:
     text = BeautifulSoup(row.get("annoText") or "", "lxml").get_text(" ", strip=True)
-    match = _PURCHASER_RE.search(text)
-    return match.group(1).strip(" ：:，,") if match else None
+    return extract_purchaser(text)
 
 
 def _published(row: dict) -> str | None:

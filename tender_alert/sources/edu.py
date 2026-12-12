@@ -14,59 +14,73 @@
 接不了的学校（列表靠接口加载、要登录等）见 HANDOFF.md。
 """
 
+from datetime import date
 import logging
 import re
-from datetime import date
+from typing import NamedTuple
 
 from ..config import Config
 from ..models import Notice, classify_kind
-from ._common import decode_html, parse_list, run_sub_sources, sub_source_id
+from ._common import SubJob, decode_html, parse_list, run_sub_sources, sub_source_id
 
 NAME = "上海高校·采购招标公告"
 REGION_SCOPED = True  # 都是上海的学校
 
 log = logging.getLogger(__name__)
 
-# (key, 学校, [列表页地址, ...])。key 用在 source_id 里，定了就不要改，否则会重复存档。
-SCHOOLS: list[tuple[str, str, list[str]]] = [
-    ("fudan", "复旦大学", ["https://czzx.fudan.edu.cn/"]),  # 首页汇总了各栏目的最新公告
-    ("tongji", "同济大学", ["https://czb.tongji.edu.cn/sggl/cgw/index.jsp"]),
-    ("ecnu", "华东师范大学", ["https://cgxx.ecnu.edu.cn/cggghw/index.chtml", "https://cgxx.ecnu.edu.cn/jggghw/index.chtml"]),
-    ("ecust", "华东理工大学", ["https://czzx.ecust.edu.cn/"]),
-    ("dhu", "东华大学", ["https://ztb.dhu.edu.cn/"]),
-    ("sufe", "上海财经大学", ["https://zhaobiao.sufe.edu.cn/20281/list.htm", "https://zhaobiao.sufe.edu.cn/20282/list.htm"]),
-    ("shisu", "上海外国语大学", ["https://osaa.shisu.edu.cn/662/list.htm"]),
-    ("shanghaitech", "上海科技大学", ["https://www.shanghaitech.edu.cn/1428/list.htm", "https://www.shanghaitech.edu.cn/1526/list.htm"]),
-    ("shnu", "上海师范大学", ["https://zcc.shnu.edu.cn/23119/list.htm"]),
-    ("shu", "上海大学", ["https://bidding.shu.edu.cn/sy/xtgg_index.jsp"]),
-    ("shou", "上海海洋大学", ["https://ztb.shou.edu.cn/9350/list.htm"]),
-    ("shutcm", "上海中医药大学", ["https://www.shutcm.edu.cn/249/list.htm"]),
-    ("ecupl", "华东政法大学", ["https://xxgk.ecupl.edu.cn/cgztb/list.htm"]),
-    ("suibe", "上海对外经贸大学", ["https://www.suibe.edu.cn/zhtb/zbgg/list.htm"]),
-    ("shiep", "上海电力大学", ["https://sysyzcglc.shiep.edu.cn/313/list.htm"]),
-    ("sit", "上海应用技术大学", ["https://czb.sit.edu.cn/cggg.htm"]),
-    ("sspu", "上海第二工业大学", ["https://zc.sspu.edu.cn/1310/list.htm"]),
-    ("sdju", "上海电机学院", ["https://zbb.sdju.edu.cn/"]),
-    ("shupl", "上海政法学院", ["https://www.shupl.edu.cn/sbc/cggl/list.htm", "https://xxgk.shupl.edu.cn/wsgs_3881/list.htm"]),
-    ("shcmusic", "上海音乐学院", ["https://www.shcmusic.edu.cn/1526/list.htm"]),
-    ("sta", "上海戏剧学院", ["https://zt.sta.edu.cn/4563/list.htm", "https://zt.sta.edu.cn/4564/list.htm"]),
-    ("sumhs", "上海健康医学院", ["https://www.sumhs.edu.cn/11321/list.htm"]),
-    ("sbs", "上海商学院", ["https://zcc.sbs.edu.cn/gg/index.htm"]),
-    ("shcc", "上海海关学院", ["https://czc.shcc.edu.cn/371/list.htm", "https://hbc.shcc.edu.cn/cggg/list.htm"]),
-    ("sppc", "上海出版印刷高等专科学校", ["https://www.sppc.edu.cn/zbgg/list.htm"]),
-    ("sitsh", "上海旅游高等专科学校", ["https://www.sitsh.edu.cn/zbgg_500/list.htm"]),
+class SchoolSite(NamedTuple):
+    key: str
+    name: str
+    urls: list[str]
+
+
+class PlatformSchoolSite(NamedTuple):
+    key: str
+    name: str
+    base: str
+    page_qs: str
+    queries: list[list[tuple[str, str]]]
+
+
+# key 用在 source_id 里，定了就不要改，否则会重复存档。
+SCHOOLS: list[SchoolSite] = [
+    SchoolSite("fudan", "复旦大学", ["https://czzx.fudan.edu.cn/"]),  # 首页汇总了各栏目的最新公告
+    SchoolSite("tongji", "同济大学", ["https://czb.tongji.edu.cn/sggl/cgw/index.jsp"]),
+    SchoolSite("ecnu", "华东师范大学", ["https://cgxx.ecnu.edu.cn/cggghw/index.chtml", "https://cgxx.ecnu.edu.cn/jggghw/index.chtml"]),
+    SchoolSite("ecust", "华东理工大学", ["https://czzx.ecust.edu.cn/"]),
+    SchoolSite("dhu", "东华大学", ["https://ztb.dhu.edu.cn/"]),
+    SchoolSite("sufe", "上海财经大学", ["https://zhaobiao.sufe.edu.cn/20281/list.htm", "https://zhaobiao.sufe.edu.cn/20282/list.htm"]),
+    SchoolSite("shisu", "上海外国语大学", ["https://osaa.shisu.edu.cn/662/list.htm"]),
+    SchoolSite("shanghaitech", "上海科技大学", ["https://www.shanghaitech.edu.cn/1428/list.htm", "https://www.shanghaitech.edu.cn/1526/list.htm"]),
+    SchoolSite("shnu", "上海师范大学", ["https://zcc.shnu.edu.cn/23119/list.htm"]),
+    SchoolSite("shu", "上海大学", ["https://bidding.shu.edu.cn/sy/xtgg_index.jsp"]),
+    SchoolSite("shou", "上海海洋大学", ["https://ztb.shou.edu.cn/9350/list.htm"]),
+    SchoolSite("shutcm", "上海中医药大学", ["https://www.shutcm.edu.cn/249/list.htm"]),
+    SchoolSite("ecupl", "华东政法大学", ["https://xxgk.ecupl.edu.cn/cgztb/list.htm"]),
+    SchoolSite("suibe", "上海对外经贸大学", ["https://www.suibe.edu.cn/zhtb/zbgg/list.htm"]),
+    SchoolSite("shiep", "上海电力大学", ["https://sysyzcglc.shiep.edu.cn/313/list.htm"]),
+    SchoolSite("sit", "上海应用技术大学", ["https://czb.sit.edu.cn/cggg.htm"]),
+    SchoolSite("sspu", "上海第二工业大学", ["https://zc.sspu.edu.cn/1310/list.htm"]),
+    SchoolSite("sdju", "上海电机学院", ["https://zbb.sdju.edu.cn/"]),
+    SchoolSite("shupl", "上海政法学院", ["https://www.shupl.edu.cn/sbc/cggl/list.htm", "https://xxgk.shupl.edu.cn/wsgs_3881/list.htm"]),
+    SchoolSite("shcmusic", "上海音乐学院", ["https://www.shcmusic.edu.cn/1526/list.htm"]),
+    SchoolSite("sta", "上海戏剧学院", ["https://zt.sta.edu.cn/4563/list.htm", "https://zt.sta.edu.cn/4564/list.htm"]),
+    SchoolSite("sumhs", "上海健康医学院", ["https://www.sumhs.edu.cn/11321/list.htm"]),
+    SchoolSite("sbs", "上海商学院", ["https://zcc.sbs.edu.cn/gg/index.htm"]),
+    SchoolSite("shcc", "上海海关学院", ["https://czc.shcc.edu.cn/371/list.htm", "https://hbc.shcc.edu.cn/cggg/list.htm"]),
+    SchoolSite("sppc", "上海出版印刷高等专科学校", ["https://www.sppc.edu.cn/zbgg/list.htm"]),
+    SchoolSite("sitsh", "上海旅游高等专科学校", ["https://www.sitsh.edu.cn/zbgg_500/list.htm"]),
     # 海事大学一个栏目一个列表：招标公告、比选公告、单一来源公示、中标结果公示、更正公告。行里只写「11月03日」，年份从链接里取
-    ("shmtu", "上海海事大学", [f"https://info.shmtu.edu.cn/{n}/list.htm" for n in (12378, 12379, 12380, 12381, 12382)]),
+    SchoolSite("shmtu", "上海海事大学", [f"https://info.shmtu.edu.cn/{n}/list.htm" for n in (12378, 12379, 12380, 12381, 12382)]),
 ]
 
-# 用「数字化采购平台」的学校：(key, 学校, 网站, 列表页参数, [每次查询附加的条件, ...])。
-# 先正常打开列表页，再调它的列表接口；条件照抄网页上各栏目自己发的参数。
-PLATFORM_SCHOOLS: list[tuple[str, str, str, str, list[list[tuple[str, str]]]]] = [
-    ("sjtu", "上海交通大学", "https://pboffice.sjtu.edu.cn", "page=cms.psms.gglist&typeDetail=XQ&cate=103249", [
+# 用「数字化采购平台」的学校：先正常打开列表页，再调它的列表接口；条件照抄网页上各栏目自己发的参数。
+PLATFORM_SCHOOLS: list[PlatformSchoolSite] = [
+    PlatformSchoolSite("sjtu", "上海交通大学", "https://pboffice.sjtu.edu.cn", "page=cms.psms.gglist&typeDetail=XQ&cate=103249", [
         [("type", "ZCXQ"), ("type", "YQXQ"), ("type", "BYXQ"), ("type", "CSXQ"), ("categoryId", "103249"), ("ggType", "XQ")],  # 采购公告
         [("type", "ZCGG"), ("type", "ZCGS"), ("type", "FBGG"), ("type", "BGGG"), ("categoryId", "103250"), ("ggType", "GG")],  # 成交公告
     ]),
-    ("sues", "上海工程技术大学", "https://qlcdzhcg.sues.edu.cn", "page=cms.psms.gglist&typeDetail=XQ&orgType=A", [[]]),  # 不带条件就是全部
+    PlatformSchoolSite("sues", "上海工程技术大学", "https://qlcdzhcg.sues.edu.cn", "page=cms.psms.gglist&typeDetail=XQ&orgType=A", [[]]),  # 不带条件就是全部
 ]
 PLATFORM_LIMIT = 50
 # 平台的公告类型代码：标题看不出类型时用
@@ -145,6 +159,6 @@ def sub_name(sub_key: str) -> str | None:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    jobs = [(key, school, fetch_school, (key, school, urls, since.isoformat())) for key, school, urls in SCHOOLS]
-    jobs += [(row[0], row[1], fetch_platform, row) for row in PLATFORM_SCHOOLS]
+    jobs = [SubJob(key, school, fetch_school, (key, school, urls, since.isoformat())) for key, school, urls in SCHOOLS]
+    jobs += [SubJob(row[0], row[1], fetch_platform, row) for row in PLATFORM_SCHOOLS]
     return run_sub_sources("edu", session, jobs, since, log, unit_noun="所高校")

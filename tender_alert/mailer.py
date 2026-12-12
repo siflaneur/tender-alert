@@ -1,24 +1,21 @@
-import json
+from collections.abc import Mapping, Sequence
 import smtplib
-import sqlite3
 from email.header import Header
 from email.mime.text import MIMEText
 from email.utils import formataddr
 from html import escape
+from typing import Any
 
 from .config import MailSettings, now_cst
-
-KIND_LABELS = {
-    "tender": "招标/采购",
-    "correction": "更正/变更",
-    "result": "结果",
-    "intent": "采购意向",
-    "other": "其他",
-}
+from .models import KIND_LABELS, PriorInfo, PriorStatus, SourceReport, StoredNotice
 
 
-def build_html(rows: list[sqlite3.Row], warnings: list[str], source_names: dict[str, str],
-               report: list[dict] | None = None) -> str:
+def build_html(
+    rows: Sequence[StoredNotice | Mapping[str, Any] | Any],
+    warnings: list[str],
+    source_names: dict[str, str],
+    report: Sequence[SourceReport | Mapping[str, Any]] | None = None,
+) -> str:
     parts = [
         "<div style=\"font-family:'Microsoft YaHei',sans-serif;font-size:14px;color:#222\">",
     ]
@@ -36,25 +33,26 @@ def build_html(rows: list[sqlite3.Row], warnings: list[str], source_names: dict[
             '<tr style="background:#f2f4f7;text-align:left">'
             "<th>发布日期</th><th>类型</th><th>标题</th><th>采购单位</th><th>来源</th></tr>"
         )
+        now_hm = now_cst().strftime("%Y-%m-%d %H:%M")
         for r in rows:
-            extra = json.loads(r["extra"] or "{}")
-            deadline = extra.get("deadline")
-            if deadline and deadline < now_cst().strftime("%Y-%m-%d %H:%M"):
+            n = StoredNotice.coerce(r)
+            deadline = n.deadline
+            if deadline and deadline < now_hm:
                 deadline += "（已截止）"
             details = [
-                f"预算 {extra['budget']}" if extra.get("budget") else None,
+                f"预算 {n.budget}" if n.budget else None,
                 f"截止/开标 {deadline}" if deadline else None,
-                f"命中：{r['keywords']}",
+                f"命中：{n.keywords_text}",
             ]
             parts.append(
                 '<tr style="border-top:1px solid #e5e7eb;vertical-align:top">'
-                f"<td style=\"white-space:nowrap\">{escape(r['publish_date'][:10] or '未知')}</td>"
-                f"<td style=\"white-space:nowrap\">{escape(KIND_LABELS.get(r['kind'], r['kind']))}</td>"
-                f"<td><a href=\"{escape(r['url'], quote=True)}\">{escape(r['title'])}</a>"
-                f"{_prior_html(extra.get('prior'))}"
+                f"<td style=\"white-space:nowrap\">{escape(n.publish_date[:10] or '未知')}</td>"
+                f"<td style=\"white-space:nowrap\">{escape(KIND_LABELS.get(n.kind, n.kind))}</td>"
+                f"<td><a href=\"{escape(n.url, quote=True)}\">{escape(n.title)}</a>"
+                f"{_prior_html(n.prior)}"
                 f"<br><span style=\"display:inline-block;margin-top:4px;color:#888;font-size:12px\">{escape(' · '.join(filter(None, details)))}</span></td>"
-                f"<td>{escape(r['purchaser'] or '—')}</td>"
-                f"<td style=\"white-space:nowrap\">{escape(source_names.get(r['source'], r['source']))}</td>"
+                f"<td>{escape(n.purchaser or '—')}</td>"
+                f"<td style=\"white-space:nowrap\">{escape(source_names.get(n.source, n.source))}</td>"
                 "</tr>"
             )
         parts.append("</table>")
@@ -66,29 +64,27 @@ def build_html(rows: list[sqlite3.Row], warnings: list[str], source_names: dict[
     return "\n".join(parts)
 
 
-def _prior_html(prior: dict | None) -> str:
+def _prior_html(prior: PriorInfo | Mapping[str, Any] | None) -> str:
     """单条公告标题下方的往年续标与曾经中标公司标记。"""
-    if not prior:
+    info = PriorInfo.from_dict(prior)
+    if info is None:
         return ""
-    status = prior.get("status")
-    if status == "one_off":
+    if info.status == PriorStatus.ONE_OFF:
         return (
             '<br><span style="display:inline-block;margin-top:4px;padding:1px 7px;'
             'background:#fef3c7;color:#92400e;border-radius:3px;font-size:12px">'
             "一次性工程险（跳过往年核查）</span>"
         )
-    if status == "none":
+    if info.status == PriorStatus.NONE:
         return (
             '<br><span style="display:inline-block;margin-top:4px;color:#888;font-size:12px">'
             "往年核查：近 3 年公开渠道未见同标</span>"
         )
-    if status == "found":
-        ym = escape((prior.get("date") or "")[:7] or "往年")
-        url = prior.get("url") or ""
-        link = f' · <a href="{escape(url, quote=True)}" style="color:inherit">往年公告</a>' if url else ""
-        winners = prior.get("winners") or []
-        if winners:
-            who = escape("、".join(winners))
+    if info.status == PriorStatus.FOUND:
+        ym = escape(info.date[:7] or "往年")
+        link = f' · <a href="{escape(info.url, quote=True)}" style="color:inherit">往年公告</a>' if info.url else ""
+        if info.winners:
+            who = escape("、".join(info.winners))
             return (
                 '<br><span style="display:inline-block;margin-top:4px;padding:2px 7px;'
                 'background:#eef6ff;color:#1e40af;border-radius:3px;font-size:12px">'
@@ -102,21 +98,22 @@ def _prior_html(prior: dict | None) -> str:
     return ""
 
 
-def _report_html(report: list[dict]) -> str:
+def _report_html(report: Sequence[SourceReport | Mapping[str, Any]]) -> str:
     """本次运行情况：只写一行汇总，不逐个列来源；只有失败的来源才单独列出原因。"""
-    show_archive = any(r.get("archived") is not None for r in report)
-    total = sum(r.get("archived") or 0 for r in report)
+    items = [SourceReport.coerce(r) for r in report]
+    show_archive = any(r.archived is not None for r in items)
+    total = sum(r.archived or 0 for r in items)
     summary = f"，共新存档 {total} 条" if show_archive else ""
-    failures = [r for r in report if "error" in r]
-    skipped = sum(1 for r in report if r.get("skipped"))
+    failures = [r for r in items if r.error]
+    skipped = sum(1 for r in items if r.skipped)
     parts = [
-        f'<p style="margin-top:20px;color:#555;font-size:12px"><b>本次运行情况</b>：{len(report)} 个来源，'
-        f'{len(report) - len(failures) - skipped} 个正常'
+        f'<p style="margin-top:20px;color:#555;font-size:12px"><b>本次运行情况</b>：{len(items)} 个来源，'
+        f'{len(items) - len(failures) - skipped} 个正常'
         f'{f"、{len(failures)} 个失败" if failures else ""}{f"、{skipped} 个今天已抓过" if skipped else ""}{summary}。</p>'
     ]
     if failures:
         parts.append('<ul style="margin:0;padding-left:20px;font-size:12px;color:#c0392b">')
-        parts += [f"<li>{escape(r['name'])}：失败（连续第 {r['failures']} 次）：{escape(r['error'])}</li>"
+        parts += [f"<li>{escape(r.name)}：失败（连续第 {r.failures} 次）：{escape(r.error or '')}</li>"
                   for r in failures]
         parts.append("</ul>")
     return "".join(parts)

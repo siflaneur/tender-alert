@@ -1,7 +1,7 @@
 """上海企事业单位、金融基础设施及招标代理自有网站上的采购公告（第五批及后续扩展来源）。
 
 这些单位的采购不走政府采购、或不同步到上海公共资源交易平台，只发在自有网站或代理机构公告栏：
-- 广电与医院：SMG（上海广播电视台）、复旦肿瘤医院（院内需求调查早于政采一个多月）、复旦华山医院
+- 广电与医院：SMG（上海广播电视台）、复旦肿瘤医院、复旦华山医院
 - 科研院所：中科院上海高研院、有机所、微系统所
 - 在沪金融基础设施与金融机构：中国银联、上海清算所、上海期货交易所、上海黄金交易所、城银清算、CIPS、中银国际证券、上海国际信托
 - 市属重点集团：上海地产集团
@@ -13,60 +13,82 @@
 单个单位失败只记警告，三分之一以上失败才整体报错（和高校来源一样）。
 """
 
+from collections.abc import Callable
+from datetime import date
 import json
 import logging
 import re
-from datetime import date
+from typing import NamedTuple
 
 from ..config import Config
 from ..models import Notice
-from ._common import LegacyTLSAdapter, decode_html, outside_shanghai, parse_list, run_sub_sources, sub_source_id
+from ._common import (
+    LegacyTLSAdapter,
+    RegionMode,
+    SubJob,
+    decode_html,
+    outside_shanghai,
+    parse_list,
+    run_sub_sources,
+    sub_source_id,
+)
 
 NAME = "上海企事业单位·自有采购网站"
 REGION_SCOPED = True  # 上海本地单位，或已在模块内筛掉外地分支
 
 log = logging.getLogger(__name__)
 
-# (key, 单位, [列表页地址, ...], 地区过滤方式)。key 用在 source_id 里，定了就不要改。
-# 地区过滤方式：False=纯上海单位不过滤；True=全国平台只留标题带「上海」的；"local"=筛掉明确的外地分支/外省项目。
-ORGS: list[tuple[str, str, list[str], bool | str]] = [
-    # 广电：员工补充医疗、车辆保险框架、财产一切险+公众责任险都发在这里。这一页就是全部历史（约 3500 条、2.6MB）
-    ("smg", "上海广播电视台（SMG）", ["https://caigou.smg.cn/review/ann/index.html"], False),
-    # 医院：专家论证（院内需求调查）、采购公告、评标公示三个栏目
-    ("shca", "复旦大学附属肿瘤医院", [f"https://www.shca.org.cn/Home/news/index/id/{n}/tid/380/fid/273.shtml" for n in (395, 281, 282)], False),
-    ("huashan", "复旦大学附属华山医院", ["https://www.huashan.org.cn/ywgk/ztbgg.htm"], False),
+class OrgSite(NamedTuple):
+    key: str
+    name: str
+    urls: list[str]
+    region_mode: RegionMode
+
+
+class ApiOrgSite(NamedTuple):
+    key: str
+    name: str
+    fetcher: Callable
+
+
+# key 用在 source_id 里，定了就不要改。
+ORGS: list[OrgSite] = [
+    OrgSite("smg", "上海广播电视台（SMG）", ["https://caigou.smg.cn/review/ann/index.html"], RegionMode.NONE),
+    # 医院：院内需求调查、采购公告、评标公示三个栏目
+    OrgSite("shca", "复旦大学附属肿瘤医院", [f"https://www.shca.org.cn/Home/news/index/id/{n}/tid/380/fid/273.shtml" for n in (395, 281, 282)], RegionMode.NONE),
+    OrgSite("huashan", "复旦大学附属华山医院", ["https://www.huashan.org.cn/ywgk/ztbgg.htm"], RegionMode.NONE),
     # 中科院在沪研究所：同一套 CMS，招标公告混在「通知公告」里
-    ("cas_sari", "中国科学院上海高等研究院", ["https://sari.cas.cn/news/tzgg/"], False),
-    ("cas_sioc", "中国科学院上海有机化学研究所", ["http://sioc.cas.cn/news/tzgg/"], False),
-    ("cas_sim", "中国科学院上海微系统与信息技术研究所", ["http://www.sim.cas.cn/xwzx2016/tzgg2016/"], False),
+    OrgSite("cas_sari", "中国科学院上海高等研究院", ["https://sari.cas.cn/news/tzgg/"], RegionMode.NONE),
+    OrgSite("cas_sioc", "中国科学院上海有机化学研究所", ["http://sioc.cas.cn/news/tzgg/"], RegionMode.NONE),
+    OrgSite("cas_sim", "中国科学院上海微系统与信息技术研究所", ["http://www.sim.cas.cn/xwzx2016/tzgg2016/"], RegionMode.NONE),
     # 在沪金融基础设施、金融企业
-    ("unionpay", "中国银联", [
+    OrgSite("unionpay", "中国银联", [
         "https://supplier.unionpay.com/",
         "https://supplier.unionpay.com/jcepp-esp/notice/queryNewNoticePageList?searchType=01",
-    ], "local"),
-    ("shclearing", "银行间市场清算所（上海清算所）", ["https://www.shclearing.com.cn/xwgg/zcxx/"], False),
-    ("shfe", "上海期货交易所", ["https://www.shfe.com.cn/publicnotice/collection/"], False),
-    ("sge", "上海黄金交易所", ["https://www.sge.com.cn/gyjjs/cgzq"], False),
-    ("cbcc", "城银清算服务有限责任公司", ["https://www.cbcc.cn/zxgg35/jzcg/"], False),
-    ("cips", "跨境银行间支付清算有限责任公司（CIPS）", ["https://www.cips.com.cn/kjjqgs/zxzx/index.shtml"], False),
-    ("boci", "中银国际证券", ["https://www.bocichina.com/main/investorrelations/newscenter/purchaseann/index.shtml"], False),
+    ], RegionMode.LOCAL),
+    OrgSite("shclearing", "银行间市场清算所（上海清算所）", ["https://www.shclearing.com.cn/xwgg/zcxx/"], RegionMode.NONE),
+    OrgSite("shfe", "上海期货交易所", ["https://www.shfe.com.cn/publicnotice/collection/"], RegionMode.NONE),
+    OrgSite("sge", "上海黄金交易所", ["https://www.sge.com.cn/gyjjs/cgzq"], RegionMode.NONE),
+    OrgSite("cbcc", "城银清算服务有限责任公司", ["https://www.cbcc.cn/zxgg35/jzcg/"], RegionMode.NONE),
+    OrgSite("cips", "跨境银行间支付清算有限责任公司（CIPS）", ["https://www.cips.com.cn/kjjqgs/zxzx/index.shtml"], RegionMode.NONE),
+    OrgSite("boci", "中银国际证券", ["https://www.bocichina.com/main/investorrelations/newscenter/purchaseann/index.shtml"], RegionMode.NONE),
     # 市属重点集团
-    ("shdcjt", "上海地产集团", ["https://www.shdcjt.com/disclosure/zbcg/index.html"], False),
-    # 招标代理机构：替医院、高校、燃气、银行、在沪国企等单位招标，与综合采购等重复的靠跨站去重
-    ("shbid", "上海机电设备招标有限公司（代理）", [
+    OrgSite("shdcjt", "上海地产集团", ["https://www.shdcjt.com/disclosure/zbcg/index.html"], RegionMode.NONE),
+    # 招标代理机构：与综合采购等重复的靠跨站去重
+    OrgSite("shbid", "上海机电设备招标有限公司（代理）", [
         "https://www.shbid.com/html/jidian/gonggaogongshi/zhaobiaogonggao/index.html",
         "https://www.shbid.com/html/jidian/gonggaogongshi/zhongbiaogonggao/index.html",
-    ], "local"),
-    ("cairui", "上海财瑞建设管理有限公司（代理）", [
+    ], RegionMode.LOCAL),
+    OrgSite("cairui", "上海财瑞建设管理有限公司（代理）", [
         "https://www.cairuibidding.com.cn/CrZtb/portalweb/news",
         "https://www.cairuibidding.com.cn/CrZtb/portalweb/change",
-    ], "local"),
-    ("shbtpm", "上海百通项管科技有限公司（代理）", [
+    ], RegionMode.LOCAL),
+    OrgSite("shbtpm", "上海百通项管科技有限公司（代理）", [
         "https://www.shbtpm.com/info/bid",
         "https://www.shbtpm.com/info/bid-deal",
-    ], "local"),
-    # 全国烟草系统的平台，上海烟草集团买财产险、车辆保险也发在这里；只留标题带「上海」的
-    ("tobacco", "中烟电子采购平台", ["https://cgjy.tobacco.com.cn/zbNotice/index.jhtml"], True),
+    ], RegionMode.LOCAL),
+    # 全国行业平台，只留标题带「上海」的公告
+    OrgSite("tobacco", "中烟电子采购平台", ["https://cgjy.tobacco.com.cn/zbNotice/index.jhtml"], RegionMode.REQUIRE_SHANGHAI),
 ]
 
 TRUST = ("shtrust", "上海国际信托")
@@ -95,8 +117,9 @@ CWCC_TYPES = [
 _CWCC_DATE_RE = re.compile(r"(20\d{2})[-/](\d{1,2})[-/](\d{1,2})")
 
 
-def fetch_org(session, key: str, org: str, urls: list[str], region_mode: bool | str,
+def fetch_org(session, key: str, org: str, urls: list[str], region_mode: RegionMode | bool | str,
               stop_before: str | None = None) -> list[Notice]:
+    mode = RegionMode.coerce(region_mode)
     notices = []
     for list_url in urls:
         resp = session.get(list_url)
@@ -105,9 +128,7 @@ def fetch_org(session, key: str, org: str, urls: list[str], region_mode: bool | 
         if not items:
             raise RuntimeError(f"{org}的公告列表一条也没解析出来，可能是网站改版了：{list_url}")
         for title, url, day in items:
-            if region_mode is True and "上海" not in title:
-                continue
-            if region_mode == "local" and outside_shanghai(title):
+            if not mode.allows(title):
                 continue
             notices.append(Notice(source="orgs", source_id=sub_source_id(key, url), title=title, url=url,
                                   publish_date=day, purchaser=org, region="上海", kind="other"))
@@ -216,10 +237,10 @@ def fetch_cwcc(session) -> list[Notice]:
     return notices
 
 
-API_ORGS = [
-    (TRUST[0], TRUST[1], fetch_trust),
-    (SITC[0], SITC[1], fetch_sitc),
-    (CWCC[0], CWCC[1], fetch_cwcc),
+API_ORGS: list[ApiOrgSite] = [
+    ApiOrgSite(TRUST[0], TRUST[1], fetch_trust),
+    ApiOrgSite(SITC[0], SITC[1], fetch_sitc),
+    ApiOrgSite(CWCC[0], CWCC[1], fetch_cwcc),
 ]
 
 
@@ -234,6 +255,6 @@ def sub_name(sub_key: str) -> str | None:
 
 
 def fetch(session, cfg: Config, since: date) -> list[Notice]:
-    jobs = [(key, org, fetch_org, (key, org, urls, sh, since.isoformat())) for key, org, urls, sh in ORGS]
-    jobs.extend((key, org, func, ()) for key, org, func in API_ORGS)
+    jobs = [SubJob(key, org, fetch_org, (key, org, urls, sh, since.isoformat())) for key, org, urls, sh in ORGS]
+    jobs.extend(SubJob(key, org, func, ()) for key, org, func in API_ORGS)
     return run_sub_sources("orgs", session, jobs, since, log, unit_noun="个单位")

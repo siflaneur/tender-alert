@@ -24,6 +24,7 @@ from bs4 import BeautifulSoup
 from ..config import Config, today_cst
 from ..http import set_host_interval
 from ..models import Notice
+from ._common import remember_seen
 
 NAME = "上海公共资源交易平台·综合采购"
 REGION_SCOPED = True  # 平台上全是上海的单位
@@ -126,7 +127,8 @@ def _notice(path: str, title: str, day: str, token: str) -> Notice:
 
 def _fetch_channel(session, channel: str, token: str, since: date, state: dict, max_pages: int) -> list[tuple]:
     label = PATH_TYPES[channel][0]
-    seen = set(state.get(channel, []))
+    prev_seen = list(state.get(channel, []))
+    seen = set(prev_seen)
     rows: list[tuple[str, str, str]] = []
     referer = HOME
     for page in range(1, max_pages + 1):
@@ -152,7 +154,7 @@ def _fetch_channel(session, channel: str, token: str, since: date, state: dict, 
         else:
             log.info("%s 首次运行，只看了最新 %d 页（%s 至 %s）", label, max_pages, rows[-1][2], rows[0][2])
     newest = [_content_id(p) for p, _, _ in rows]
-    state[channel] = list(dict.fromkeys(newest + list(state.get(channel, []))))[:REMEMBER]
+    state[channel] = remember_seen(newest, prev_seen, REMEMBER)
     return rows
 
 

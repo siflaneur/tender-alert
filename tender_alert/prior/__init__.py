@@ -10,19 +10,22 @@
    `notices.extra["prior"]`，供邮件展示和 CSV 导出。任何外部查询异常只记警告，不阻断发信。
 """
 
-import json
-import logging
+from collections.abc import Mapping
 from datetime import timedelta
+import logging
 
 from ..config import Config, today_cst
+from ..models import PriorInfo, PriorStatus, StoredNotice
 from .collectors import (
     Candidate,
+    SpecificCollectorSpec,
     collect_ccgp,
     collect_local,
     collect_shggzy,
     collect_sitc,
     collect_source_specific,
     collect_zfcg,
+    register_specific_collector,
 )
 from .matching import (
     LOOKBACK_YEARS_DAYS,
@@ -45,7 +48,7 @@ log = logging.getLogger(__name__)
 def pick_best(candidates: list[Candidate]) -> dict:
     """从候选历史公告中选出最有参考价值的一条（最新一轮优先；同轮内有中标结果的优先）。"""
     if not candidates:
-        return {"status": "none"}
+        return PriorInfo(status=PriorStatus.NONE).to_dict()
     candidates.sort(key=lambda c: (c.publish_date, 1 if c.kind == "result" else 0), reverse=True)
     newest_dt = parse_date(candidates[0].publish_date)
 
@@ -69,27 +72,28 @@ def pick_best(candidates: list[Candidate]) -> dict:
             chosen = c
             break
 
-    return {
-        "status": "found",
-        "date": chosen.publish_date[:10],
-        "title": chosen.title,
-        "url": chosen.url,
-        "kind": chosen.kind,
-        "winners": chosen.winners or [],
-    }
+    return PriorInfo(
+        status=PriorStatus.FOUND,
+        date=chosen.publish_date[:10],
+        title=chosen.title,
+        url=chosen.url,
+        kind=chosen.kind,
+        winners=tuple(chosen.winners or ()),
+    ).to_dict()
 
 
 def lookup_prior(row, cfg: Config, store, session, cache: dict | None = None) -> dict:
     """查询单条公告的往年发布及中标情况，返回可存入 extra['prior'] 的字典。"""
-    title = row["title"]
-    purchaser = row["purchaser"]
-    source = row["source"]
+    notice = StoredNotice.coerce(row)
+    title = notice.title
+    purchaser = notice.purchaser
+    source = notice.source
     if is_one_off_project(title):
-        return {"status": "one_off"}
+        return PriorInfo(status=PriorStatus.ONE_OFF).to_dict()
     if not unit_anchor(title, purchaser):
-        return {"status": "none"}
+        return PriorInfo(status=PriorStatus.NONE).to_dict()
 
-    cur_date = parse_date(row["publish_date"]) or today_cst()
+    cur_date = parse_date(notice.publish_date) or today_cst()
     since_3y = cur_date - timedelta(days=LOOKBACK_YEARS_DAYS)
     cache = cache if cache is not None else {}
 
@@ -147,21 +151,21 @@ def enrich_pending(rows: list, cfg: Config, store, session) -> list:
     cache: dict = {}
     updated = False
     for r in rows:
-        extra = json.loads(r["extra"] or "{}")
-        if "prior" in extra:
+        notice = StoredNotice.coerce(r)
+        if "prior" in notice.extra:
             continue
-        prior_info = lookup_prior(r, cfg, store, session, cache)
-        extra["prior"] = prior_info
-        store.update_extra(r["source"], r["source_id"], extra)
+        prior_info = lookup_prior(notice, cfg, store, session, cache)
+        extra = {**notice.extra, "prior": prior_info}
+        store.update_extra(notice.source, notice.source_id, extra)
         updated = True
-        status = prior_info.get("status")
-        if status == "found":
-            w = "、".join(prior_info.get("winners") or []) or "未查到公开中标人"
-            log.info("往年核查 [%s] → %s %s（%s）", r["title"][:35], prior_info["date"], prior_info["title"][:30], w)
-        elif status == "one_off":
-            log.info("往年核查 [%s] → 一次性工程险，跳过", r["title"][:35])
+        parsed = PriorInfo.from_dict(prior_info)
+        if parsed and parsed.status == PriorStatus.FOUND:
+            w = "、".join(parsed.winners) or "未查到公开中标人"
+            log.info("往年核查 [%s] → %s %s（%s）", notice.title[:35], parsed.date, parsed.title[:30], w)
+        elif parsed and parsed.status == PriorStatus.ONE_OFF:
+            log.info("往年核查 [%s] → 一次性工程险，跳过", notice.title[:35])
         else:
-            log.info("往年核查 [%s] → 近 3 年公开渠道未见同标", r["title"][:35])
+            log.info("往年核查 [%s] → 近 3 年公开渠道未见同标", notice.title[:35])
     if not updated:
         return rows
     keys = {(r["source"], r["source_id"]) for r in rows}
@@ -169,20 +173,19 @@ def enrich_pending(rows: list, cfg: Config, store, session) -> list:
     return [r for r in store.pending(since) if (r["source"], r["source_id"]) in keys]
 
 
-def format_prior_text(prior: dict | None) -> str:
+def format_prior_text(prior: PriorInfo | Mapping[str, object] | None) -> str:
     """格式化成纯文本（供 CSV 导出和日志使用）。"""
-    if not prior:
+    info = PriorInfo.from_dict(prior)
+    if info is None:
         return ""
-    status = prior.get("status")
-    if status == "one_off":
+    if info.status == PriorStatus.ONE_OFF:
         return "一次性工程险（跳过）"
-    if status == "none":
+    if info.status == PriorStatus.NONE:
         return "近3年未见同标"
-    if status == "found":
-        ym = (prior.get("date") or "")[:7]
-        winners = prior.get("winners") or []
-        if winners:
-            return f"{ym} 发过｜原中标：{'、'.join(winners)}"
+    if info.status == PriorStatus.FOUND:
+        ym = info.date[:7]
+        if info.winners:
+            return f"{ym} 发过｜原中标：{'、'.join(info.winners)}"
         return f"{ym} 发过（未查到公开中标人）"
     return ""
 
@@ -191,6 +194,7 @@ __all__ = [
     "LOOKBACK_YEARS_DAYS",
     "MIN_CYCLE_GAP_DAYS",
     "Candidate",
+    "SpecificCollectorSpec",
     "buckets_compatible",
     "collect_ccgp",
     "collect_local",
@@ -209,5 +213,6 @@ __all__ = [
     "is_same_project",
     "lookup_prior",
     "pick_best",
+    "register_specific_collector",
     "unit_anchor",
 ]
