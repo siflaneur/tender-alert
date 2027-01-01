@@ -124,9 +124,9 @@ class ArchiveExportTest(unittest.TestCase):
         self.assertIn("idx_archive_first_seen", plan)
 
         written = export_archive_csv(self.db, self.out)
-        expected_dec = 2 if today_cst().strftime("%Y-%m") == "2026-12" else 1
-        self.assertEqual(written["2026-12"], expected_dec)
-        self.assertEqual(written["2027-01"], 1)
+        this_month = today_cst().strftime("%Y-%m")
+        self.assertEqual(written["2026-12"], 2 if this_month == "2026-12" else 1)
+        self.assertEqual(written["2027-01"], 2 if this_month == "2027-01" else 1)
 
     def test_invalid_month_falls_back_instead_of_writing_empty_csv(self):
         from tender_alert.export import _month_bounds
