@@ -1,6 +1,6 @@
 # 交接文档：上海保险招标提醒（tender-alert）
 
-更新时间：2026-12-11。写给接手这个项目的人或 agent，读完这份就能继续干活。
+更新时间：2027-01-01。写给接手这个项目的人或 agent，读完这份就能继续干活。
 用户相关文档：[需求.md](需求.md)（需求）、[README.md](README.md)（使用说明）、[采购门户调研.md](采购门户调研.md)（企业门户调研）、[TODO.md](TODO.md)（结构优化待办）。
 
 ---
@@ -17,14 +17,14 @@
 5. **全量存档**（2026-11-02 起）：抓到的**所有上海公告**（不限保险、所有类型含中标结果）都存进数据库 `archive` 表，供本地历史检索与统计分析；开关在 config.toml 的 `[archive]`
 6. **往年续标与曾经中标公司标记**（2026-11-18 起）：对准备发信的新命中公告自动回查近 3 年（兼容 1 年期与 2–3 年期续保标），一次性工程险（建安一切险、工程质量潜在缺陷险等）标为 `one_off` 跳过查询；找到上一轮结果/合同公告时提取曾经的中标公司（或第一候选人）并在邮件标题下方和历史 CSV 中标记
 
-**当前阶段：云端主跑 + 本机补 `ccgp`**（2026-11-19 起）。Linux 云服务器定时跑其余 16 个来源，因 `www.ccgp.gov.cn` 对云服务器 IP 返回 403，云端配置停用 `ccgp`，本机 Windows 定时任务仅补充抓取 `ccgp`（且只查在沪中央单位 `bidSort=1`，并启用 `--quiet-empty` 避免重复发空报告）。
+**当前阶段：云端主跑 + 本机补 `ccgp`**（2026-11-19 起）。Linux 云服务器定时跑其余 15 个来源，因 `www.ccgp.gov.cn` 对云服务器 IP 返回 403，云端配置停用 `ccgp`，本机 Windows 定时任务仅补充抓取 `ccgp`（且只查在沪中央单位 `bidSort=1`，并启用 `--quiet-empty` 避免重复发空报告）。
 
 ## 2. 当前状态
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | 18 个数据来源都已实现、启用 17 个（金采网 cfcpn 已停用；edu 含 29 所高校，orgs 含 21 家企事业/金融基础设施/招标代理，子单位支持独立连续失败告警），含强类型模型 `models.py`、`SourcePlugin` 插件协议、可拓展 `prior/` 核查子包、可选 `config.local.toml` 局部覆盖，支持 Windows 与 Linux 云服务器部署（`run.sh`、`deploy/`、兼容 Python 3.11+）、`--exclude-sources`、`--quiet-empty`、`--no-stdout`、统一东八区时间基准、跨域名并发抓取及 SQLite WAL/索引导出，205 个单元测试全部通过（含 16 个启用 HTTP 来源及 cfcpn 的真实响应回放，申通走无头浏览器无样本） |
-| 真实运行 | 云端已于 2026-11-19 22:00 接管 16 个非 `ccgp` 来源并稳定发信；本机仅补 `ccgp`（在沪中央单位） |
+| 代码 | 18 个数据来源都已实现、启用 16 个（金采网 cfcpn、光大证券 ebscn 已停用；edu 含 29 所高校，orgs 含 21 家企事业/金融基础设施/招标代理，子单位支持独立连续失败告警），含强类型模型 `models.py`、`SourcePlugin` 插件协议、可拓展 `prior/` 核查子包、可选 `config.local.toml` 局部覆盖，支持 Windows 与 Linux 云服务器部署（`run.sh`、`deploy/`、兼容 Python 3.11+）、`--exclude-sources`、`--quiet-empty`、`--no-stdout`、统一东八区时间基准、跨域名并发抓取及 SQLite WAL/索引导出，205 个单元测试全部通过（含 15 个启用 HTTP 来源及 cfcpn、ebscn 的真实响应回放，申通走无头浏览器无样本） |
+| 真实运行 | 云端已于 2026-11-19 22:00 接管非 `ccgp` 来源（现为 15 个）并稳定发信；本机仅补 `ccgp`（在沪中央单位） |
 | 邮箱 | **已配置**：SMTP 发信（如 QQ 邮箱 `smtp.qq.com:465`），发信/收件邮箱与授权码均在本地 `.env` 配置，不进 git（模板见 `.env.example`） |
 | 定时任务 | **云端**：Linux `crontab` 每天 **10:00、15:00、22:00** 运行（`config.toml` 去掉 `ccgp`）。**本机**：Windows `TenderAlert` 已于 2026-11-19 重新注册为仅补 `ccgp`（`-m tender_alert --sources ccgp --quiet-empty`，每天 10:00、15:00、22:00，关闭睡眠唤醒、开启开机补跑）；脚本支持 `install-task.ps1 -Sources ccgp -QuietEmpty -NoWake` |
 | git | 2026-10-30 装好（`C:\Program Files\Git\cmd\git.exe`），仓库在项目目录，主分支 main，已关联 GitHub 公开仓库 `origin`（`https://github.com/siflaneur/tender-alert`）。`data/` 和 `.env` 不进 git，数据库靠同级 `../tender-alert-backups/` 里的快照保存。提交规则见 CLAUDE.md |
@@ -79,7 +79,7 @@ tender_alert/
     bosc.py        上海银行·官网招标采购（有状态）
     gtht.py        国泰海通·供应商门户
     srcb.py        上海农商银行·供应商门户（有状态）
-    ebscn.py       光大证券·集中采购管理平台（有状态）
+    ebscn.py       光大证券·集中采购管理平台（有状态；**2027-01-01 停用**：全站启用 412 动态 JS 挑战反爬，不在 config.toml 的 enabled 里）
     baowu.py       中国宝武·宝华智慧招标共享平台（只保留上海项目）
     cosco.py       中远海运·集团采购信息系统（只保留上海项目）
     chengtou.py    上海城投集团·招采服务平台
@@ -132,7 +132,7 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 | bosc | 上海银行 bosc.cn | 静态列表页 `index.shtml`、`index_1.shtml`…，每页 20 条，记住看到的位置 | 外地分行按标题过滤 |
 | gtht | 国泰海通 supplier.gtht.com | `GET /api/index/notice?title=险` | 服务器用旧式 TLS 重协商，必须用 LegacyTLSAdapter |
 | srcb | 上海农商银行 pms2g.shrcb.com | 静态列表页 `index.html`、`index_2.html`…，记住看到的位置 | 每页 10 条，按标题列表筛选 |
-| ebscn | 光大证券 purms.ebscn.com | 公开搜索表单搜「险」，命中关键词后再查详情落款日期 | 列表只显示截止时间；详情落款晚于截止时间时退回截止日期 |
+| ebscn（已停用） | 光大证券 purms.ebscn.com。**2027-01-01 停用（用户确认）：全站返回 HTTP 412 动态 JS 挑战反爬，不绕过，已从 enabled 移除，代码保留** | 原公开搜索表单搜「险」，命中关键词后再查详情落款日期 | 原列表只显示截止时间；2027-01 起全站启用 412 动态 JS 挑战，不做绕过 |
 | baowu | 中国宝武·宝华招标 baohuabidding.cn | 公开全文检索接口按标题和 `sdt/edt` 日期搜索「险」「补充医疗」「医疗保障」「承保」 | 全国项目混排，只保留标题、招标人或项目地点明确属于上海的；外地基地在标题命中时直接排除，不明确时再查详情 |
 | cosco | 中远海运 procurement.coscoshipping.com | 公开公告接口按创建时间分页读取完整正文，用标题关键词筛选 | 全国公告混排，只保留接口 `region/province` 为上海的；正文里出现上海供应商或收货地址不算上海项目 |
 | chengtou | 上海城投集团·招采服务平台 zhaocai.chengtoucct.com | `POST /fcsrm/fcb/bid/open/notice/supplier/queryPage`，size=100 全量翻页，翻到回看窗口之前就停 | 无需登录、无反爬；没有独立详情页（点是弹窗），邮件链接指向公告列表页；量少（近 3 个月 40 多条） |
@@ -427,3 +427,5 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-12-02 · DeepSeek Harness（Gemini 4 Hydrogen） · `pyproject.toml`、`tests/{test_recorded_fixtures,test_core,test_export,test_full_lists,test_network,test_robots}.py`、`TODO.md`、`HANDOFF.md` · 工程卫生收尾：修正 `test_recorded_fixtures.py` 转义字符、为预期触发警告/错误的用例补全 `self.assertLogs(...)` 校验并收敛测试噪声；新增轻量 `pyproject.toml`（声明 Python >=3.12 与 ruff 基础规则）；经用户确认后清理残留空文件 `data/tenders.db` 及临时文件 `exports/nov2026_raw.json` · 197 个测试全部通过
 - 2026-12-02 · Antigravity（Gemini 4 Neon） · `tender_alert/{__main__,store,export}.py`、`tender_alert/prior/__init__.py`、`tender_alert/sources/ccgp.py`、`deploy/setup-linux.sh`、`pyproject.toml`、`tests/{test_core,test_export,test_robots}.py`、`HANDOFF.md` · 代码审查缺陷修复与精简：抓取与往年核查通过 `root_session.fork()` 共享按域名限速状态；`Store(scratch=True)` 补齐 `busy_timeout=5000`；`export._month_bounds` 校验 `1..12` 月份防止异常日期导出空 CSV；`setup-linux.sh` 校验 `--exclude-sources` 必须配合 `--install-cron`；统一 `pyproject.toml` 依赖 `requests>=2.32`；清理 `prior` 无用兼容别名与冗余录制/包装代码，并补齐并发 `RobotsGuard` 等测试 · 201 个测试全部通过
 - 2026-12-11 · Antigravity（Gemini 4 Carbon） · `tender_alert/{models,config,filters,mailer,export,http,__main__}.py`、`tender_alert/prior/{__init__,collectors}.py`、`tender_alert/sources/{__init__,_common,airport,baowu,bosc,ceair,cfcpn,chengtou,cosco,edu,gtht,orgs,shggzy_zhcg,srcb,sse,zfcg_sh}.py`、`tests/{test_core,test_prior}.py`、`.gitignore`、`pyproject.toml`、`config.toml`、`README.md`、`需求.md`、`采购门户调研.md`、`HANDOFF.md` · 架构与可拓展性升级 + 企业商机脱敏：新增 `NoticeKind`/`PriorStatus` 枚举及 `PriorInfo`/`StoredNotice`/`SourceReport` 强类型模型消除裸字典与重复 JSON 解析；定义 `SourcePlugin` 协议与 `invoke_source` 统一入口并移除 `Session` 动态属性依赖；`prior` 改用 `SpecificCollectorSpec` 注册表驱动；抽离 `RegionMode`/`format_budget`/`extract_purchaser`/`remember_seen` 公共工具并修复水位无序问题；新增 `config.local.toml` 局部覆盖与 Python >=3.11 兼容；清洗代码注释与文档中的企业预算、采购排期等商机线索 · 205 个测试全部通过
+- 2027-01-01 · Antigravity（Gemini 4 Neon） · `tests/test_export.py` · 修复 `test_december_rollover_and_indexed_query_plan` 在 `2027-01` 当月运行时的断言缺陷（未计入 `setUp` 中无日期公告落入当月的 1 条记录） · 205 个测试全部通过
+- 2027-01-01 · Antigravity（Gemini 4 Neon） · `config.toml`、`README.md`、`采购门户调研.md`、`HANDOFF.md` · 停用光大证券来源（`ebscn`）：全站首页与接口均返回 HTTP 412 动态 JS 挑战反爬，按合规原则不绕过，从 `enabled` 与 `once_a_day` 中移除并保留代码与测试样本 · 配置和文档改动，205 个测试全部通过

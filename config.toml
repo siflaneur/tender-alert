@@ -41,7 +41,7 @@ lookback_days = 30
 #   bosc        = 上海银行·官网招标采购（外地分行已过滤）
 #   gtht        = 国泰海通·供应商门户
 #   srcb        = 上海农商银行·供应商门户
-#   ebscn       = 光大证券·集中采购管理平台
+#   （ebscn = 光大证券·集中采购管理平台，2027-01-01 停用：全站启用 412 动态 JS 挑战反爬，不绕过。代码保留，如后续取消防护可加回 enabled）
 #   baowu       = 中国宝武·宝华智慧招标共享平台（只保留上海项目）
 #   cosco       = 中远海运·集团采购信息系统（只保留上海项目）
 #   chengtou    = 上海城投集团·招采服务平台（城投集团及下属单位，低频补充来源）
@@ -51,14 +51,14 @@ lookback_days = 30
 #   orgs        = 上海企事业单位·自有采购网站（21 家：SMG、复旦肿瘤医院、复旦华山医院、中科院上海高研院/有机所/微系统所、中国银联、上海清算所、上期所、上金所、城银清算、CIPS、中银国际证券、上海国际信托、上海地产集团，以及上海国际招标/中世建咨/机电设备招标/财瑞/百通 5 家代理机构、中烟平台上海项目；名单在 tender_alert/sources/orgs.py）
 #   ccgp        = 中国政府采购网（补充在上海的中央单位）
 # 排在前面的来源优先：同一条公告在多个网站出现时，只按第一个来源提醒一次。
-enabled = ["zfcg_sh", "airport", "shggzy", "shggzy_zhcg", "shmetro", "ceair", "bosc", "gtht", "srcb", "ebscn", "baowu", "cosco", "chengtou", "sse", "edu", "orgs", "ccgp"]
+enabled = ["zfcg_sh", "airport", "shggzy", "shggzy_zhcg", "shmetro", "ceair", "bosc", "gtht", "srcb", "baowu", "cosco", "chengtou", "sse", "edu", "orgs", "ccgp"]
 
 # 更新慢的来源每天只抓一次：当天抓成功过，后面两次运行就跳过（当天还没成功的会自动补抓）。
 # 没列在这里的来源每次运行都抓。分法依据的是 2026-11 上旬每个来源每个工作日的发布量：
 #   每次都抓：zfcg_sh（约 930 条/天）、shggzy_zhcg（约 140，且一次最多只能看最新 100 条）、ccgp（约 65）、
 #             ceair（约 50）、shmetro（约 20，但每个栏目只显示最新 10 条，抓少了会漏）
 #   每天一次：下面这些。多数每天不到 10 条；edu 合计约 70 条但分散在 29 所学校，baowu 约 20 条，都能按日期补全，晚半天不会漏
-once_a_day = ["airport", "shggzy", "bosc", "gtht", "srcb", "ebscn", "baowu", "cosco", "chengtou", "sse", "edu", "orgs"]
+once_a_day = ["airport", "shggzy", "bosc", "gtht", "srcb", "baowu", "cosco", "chengtou", "sse", "edu", "orgs"]
 
 # 对同一个网站，两次请求之间至少间隔几秒（别调太小，容易被封）
 request_interval = 2.0
