@@ -96,6 +96,20 @@ Copy-Item .env.example .env
 用 `.\run.ps1 --dry-run -v` 看哪些公告被筛掉了，再决定要不要加关键词。
 改完立即生效，包括之前已经抓到、还没发出去的公告。
 
+## 取消订阅与收件人管理
+
+邮件采用**逐人单独发送**（收件人互不可见），每封邮件页脚与邮件头（`List-Unsubscribe`）均附带退订入口：
+
+- **收件人自助退订 / 恢复订阅**：点击邮件底部「取消订阅」或直接回复「退订」（系统会自动忽略引用正文，避免误判）。程序在每次发信前通过 IMAP **只读模式**（不改已读状态，云端与本机可共享同一发信邮箱）同步指令，随后自动给操作人发送确认邮件（含「重新订阅」链接），并向管理员发送通知邮件。
+- **QQ / 163 邮箱配置**：在网页版邮箱开启 IMAP 服务后，可直接复用 `.env` 中已有的 `SMTP_PASSWORD` 授权码；`IMAP_HOST` 默认由 `SMTP_HOST`（`smtp.* → imap.*`）自动推导。如需关闭或指定管理员邮箱，可在 `.env` 中设置可选变量 `IMAP_SYNC`、`IMAP_HOST`、`IMAP_PORT`、`ADMIN_EMAIL`（见 [.env.example](.env.example)）。
+- **命令行管理**：
+  ```powershell
+  .\run.ps1 --list-subscribers                  # 查看收件人及订阅状态
+  .\run.ps1 --unsubscribe a@example.com         # 手动退订（支持逗号或空格分隔）
+  .\run.ps1 --resubscribe a@example.com         # 手动恢复订阅
+  .\run.ps1 --sync-unsubscribe                  # 仅同步一次 IMAP 退订指令（不抓取）
+  ```
+
 ## 定时运行
 
 ```powershell

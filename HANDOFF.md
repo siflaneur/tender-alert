@@ -1,6 +1,6 @@
 # 交接文档：上海保险招标提醒（tender-alert）
 
-更新时间：2027-01-01。写给接手这个项目的人或 agent，读完这份就能继续干活。
+更新时间：2027-01-02。写给接手这个项目的人或 agent，读完这份就能继续干活。
 用户相关文档：[需求.md](需求.md)（需求）、[README.md](README.md)（使用说明）、[采购门户调研.md](采购门户调研.md)（企业门户调研）、[TODO.md](TODO.md)（结构优化待办）。
 
 ---
@@ -23,7 +23,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | 18 个数据来源都已实现、启用 16 个（金采网 cfcpn、光大证券 ebscn 已停用；edu 含 29 所高校，orgs 含 21 家企事业/金融基础设施/招标代理，子单位支持独立连续失败告警），含强类型模型 `models.py`、`SourcePlugin` 插件协议、可拓展 `prior/` 核查子包、可选 `config.local.toml` 局部覆盖，支持 Windows 与 Linux 云服务器部署（`run.sh`、`deploy/`、兼容 Python 3.11+）、`--exclude-sources`、`--quiet-empty`、`--no-stdout`、统一东八区时间基准、跨域名并发抓取及 SQLite WAL/索引导出，205 个单元测试全部通过（含 15 个启用 HTTP 来源及 cfcpn、ebscn 的真实响应回放，申通走无头浏览器无样本） |
+| 代码 | 18 个数据来源都已实现、启用 16 个（金采网 cfcpn、光大证券 ebscn 已停用；edu 含 29 所高校，orgs 含 21 家企事业/金融基础设施/招标代理，子单位支持独立连续失败告警），含强类型模型 `models.py`、`SourcePlugin` 插件协议、可拓展 `prior/` 核查子包、可选 `config.local.toml` 局部覆盖、邮件退订/恢复订阅 IMAP 自动同步与逐人单发（`unsubscribe.py`），支持 Windows 与 Linux 云服务器部署（`run.sh`、`deploy/`、兼容 Python 3.11+）、`--exclude-sources`、`--quiet-empty`、`--no-stdout`、统一东八区时间基准、跨域名并发抓取及 SQLite WAL/索引导出，220 个单元测试全部通过（含 15 个启用 HTTP 来源及 cfcpn、ebscn 的真实响应回放，申通走无头浏览器无样本） |
 | 真实运行 | 云端已于 2026-11-19 22:00 接管非 `ccgp` 来源（现为 15 个）并稳定发信；本机仅补 `ccgp`（在沪中央单位） |
 | 邮箱 | **已配置**：SMTP 发信（如 QQ 邮箱 `smtp.qq.com:465`），发信/收件邮箱与授权码均在本地 `.env` 配置，不进 git（模板见 `.env.example`） |
 | 定时任务 | **云端**：Linux `crontab` 每天 **10:00、15:00、22:00** 运行（`config.toml` 去掉 `ccgp`）。**本机**：Windows `TenderAlert` 已于 2026-11-19 重新注册为仅补 `ccgp`（`-m tender_alert --sources ccgp --quiet-empty`，每天 10:00、15:00、22:00，关闭睡眠唤醒、开启开机补跑）；脚本支持 `install-task.ps1 -Sources ccgp -QuietEmpty -NoWake` |
@@ -61,7 +61,8 @@ tender_alert/
   store.py         SQLite：notices（保险命中、去重和待提醒）、archive（全量存档，不限保险）、source_health（连续失败与告警）、source_state（有状态来源的进度）
   export.py        导出：保险命中历史 → exports/历史命中公告.csv（每次正式运行后）和 JSON（--export-json）；
                    全量存档 → exports/全量存档/YYYY-MM.csv，按发布月份拆分，每次只重写有变动的月份（--export-archive 全部重导）
-  mailer.py        生成邮件 HTML、SMTP 发送（QUIT 阶段的错误会忽略，见 §7）
+  mailer.py        生成邮件 HTML（含 mailto 退订页脚）、逐人单独 SMTP 发送（附 X-Tender-Alert / List-Unsubscribe 头，忽略 QUIT 阶段错误，见 §7）
+  unsubscribe.py   邮件退订 / 恢复订阅：mailto 生成、邮件回复解析（防引用误判）、IMAP 只读 UID 增量同步及确认/管理员通知模板
   http.py          PoliteSession：按域名限速，5xx 和网络错误自动重试；429/503 时按 Retry-After 等待并把该域名间隔加倍（最多 60 秒）；
                    每个请求先过 robots 检查；挂了 recorder 时把返回的响应录下来
   robots.py        RobotsGuard：每个请求发出前按 robots.txt（RFC 9309 规则）检查，禁止就抛 RobotsDisallowed、不发请求；
@@ -429,3 +430,4 @@ data/ logs/ previews/ exports/   运行时生成，都在 .gitignore 里；expor
 - 2026-12-11 · Antigravity（Gemini 4 Carbon） · `tender_alert/{models,config,filters,mailer,export,http,__main__}.py`、`tender_alert/prior/{__init__,collectors}.py`、`tender_alert/sources/{__init__,_common,airport,baowu,bosc,ceair,cfcpn,chengtou,cosco,edu,gtht,orgs,shggzy_zhcg,srcb,sse,zfcg_sh}.py`、`tests/{test_core,test_prior}.py`、`.gitignore`、`pyproject.toml`、`config.toml`、`README.md`、`需求.md`、`采购门户调研.md`、`HANDOFF.md` · 架构与可拓展性升级 + 企业商机脱敏：新增 `NoticeKind`/`PriorStatus` 枚举及 `PriorInfo`/`StoredNotice`/`SourceReport` 强类型模型消除裸字典与重复 JSON 解析；定义 `SourcePlugin` 协议与 `invoke_source` 统一入口并移除 `Session` 动态属性依赖；`prior` 改用 `SpecificCollectorSpec` 注册表驱动；抽离 `RegionMode`/`format_budget`/`extract_purchaser`/`remember_seen` 公共工具并修复水位无序问题；新增 `config.local.toml` 局部覆盖与 Python >=3.11 兼容；清洗代码注释与文档中的企业预算、采购排期等商机线索 · 205 个测试全部通过
 - 2027-01-01 · Antigravity（Gemini 4 Neon） · `tests/test_export.py` · 修复 `test_december_rollover_and_indexed_query_plan` 在 `2027-01` 当月运行时的断言缺陷（未计入 `setUp` 中无日期公告落入当月的 1 条记录） · 205 个测试全部通过
 - 2027-01-01 · Antigravity（Gemini 4 Neon） · `config.toml`、`README.md`、`采购门户调研.md`、`HANDOFF.md` · 停用光大证券来源（`ebscn`）：全站首页与接口均返回 HTTP 412 动态 JS 挑战反爬，按合规原则不绕过，从 `enabled` 与 `once_a_day` 中移除并保留代码与测试样本 · 配置和文档改动，205 个测试全部通过
+- 2027-01-02 · Antigravity（Gemini 4 Neon） · `tender_alert/{unsubscribe,config,store,mailer,__main__}.py`、`tests/test_unsubscribe.py`、`.env.example`、`README.md`、`HANDOFF.md` · 新增收件人退订/恢复订阅功能：`mailto:` 页脚与 `List-Unsubscribe` 邮件头、回复「退订」/「恢复订阅」解析（忽略引用防误判）、发信前 IMAP 只读 UID 增量同步、逐人单独发送（互不可见）、退订/恢复确认邮件与管理员变更通知，以及 `--list-subscribers`/`--unsubscribe`/`--resubscribe`/`--sync-unsubscribe` 命令行管理 · 220 个测试全部通过

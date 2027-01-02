@@ -56,10 +56,17 @@ class MailSettings:
     user: str
     password: str
     to: list[str]
+    imap_host: str = ""
+    imap_port: int = 993
+    admin_email: str = ""
 
     @property
     def configured(self) -> bool:
         return bool(self.host and self.user and self.password and self.to)
+
+    @property
+    def imap_configured(self) -> bool:
+        return bool(self.imap_host and self.user and self.password and self.to)
 
 
 def load_config(path: Path = ROOT / "config.toml", local_path: Path | None = None) -> Config:
@@ -91,10 +98,23 @@ def load_config(path: Path = ROOT / "config.toml", local_path: Path | None = Non
 
 def load_mail_settings() -> MailSettings:
     load_dotenv(ROOT / ".env")
+    host = os.getenv("SMTP_HOST", "").strip()
+    user = os.getenv("SMTP_USER", "").strip()
+    imap_sync_raw = os.getenv("IMAP_SYNC", "1").strip().lower()
+    imap_enabled = imap_sync_raw not in {"0", "false", "no", "off"}
+    imap_host = os.getenv("IMAP_HOST", "").strip()
+    if not imap_host and imap_enabled and host.lower().startswith("smtp."):
+        imap_host = "imap." + host[5:]
+    if not imap_enabled:
+        imap_host = ""
+    admin_email = os.getenv("ADMIN_EMAIL", "").strip() or user
     return MailSettings(
-        host=os.getenv("SMTP_HOST", "").strip(),
+        host=host,
         port=int(os.getenv("SMTP_PORT", "465") or 465),
-        user=os.getenv("SMTP_USER", "").strip(),
+        user=user,
         password=os.getenv("SMTP_PASSWORD", "").strip(),
         to=[a.strip() for a in os.getenv("MAIL_TO", "").split(",") if a.strip()],
+        imap_host=imap_host,
+        imap_port=int(os.getenv("IMAP_PORT", "993") or 993),
+        admin_email=admin_email,
     )

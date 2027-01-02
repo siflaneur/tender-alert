@@ -4,6 +4,7 @@ import contextlib
 import copy
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from html import escape
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -23,6 +24,17 @@ from .recording import Recorder
 from .robots import RobotsGuard
 from .sources import invoke_source, load_source, source_display_name
 from .store import Store
+from .unsubscribe import (
+    UNSUBSCRIBE_BODY,
+    UNSUBSCRIBE_SUBJECT,
+    SyncResult,
+    build_admin_notification_html,
+    build_list_unsubscribe_header,
+    build_mailto_url,
+    build_user_confirmation_html,
+    normalize_email,
+    sync_imap_subscriptions,
+)
 
 log = logging.getLogger("tender_alert")
 
@@ -66,6 +78,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-stdout", action="store_true", help="日志只写入轮转文件，不再输出到标准输出（适合 cron 定时任务）")
     p.add_argument("--days", type=int, help="临时覆盖 config.toml 里的 lookback_days")
     p.add_argument("--test-mail", action="store_true", help="发一封测试邮件，检查邮箱配置")
+    p.add_argument("--list-subscribers", action="store_true", help="列出收件人列表与订阅状态，不抓取")
+    p.add_argument("--unsubscribe", nargs="+", metavar="EMAIL", help="手动退订指定邮箱（空格或逗号分隔），不抓取")
+    p.add_argument("--resubscribe", nargs="+", metavar="EMAIL", help="手动恢复指定邮箱订阅（空格或逗号分隔），不抓取")
+    p.add_argument("--sync-unsubscribe", action="store_true", help="通过 IMAP 同步一次退订/恢复订阅邮件并发送通知，不抓取网站")
     p.add_argument("--export-json", action="store_true", help=f"把历史筛中结果导出成 JSON（{HISTORY_JSON.relative_to(ROOT)}），不抓取")
     p.add_argument("--export-archive", action="store_true", help=f"把全量存档按月重新导出成 CSV（{ARCHIVE_DIR.relative_to(ROOT)}），不抓取")
     p.add_argument("--record", action="store_true",
@@ -154,6 +170,91 @@ def resolve_sources(cfg_sources: list[str], include: list[str] | None = None,
     return [k for k in base if k not in excluded]
 
 
+def _active_recipients(mail, store: Store) -> list[str]:
+    unsub = store.unsubscribed_emails()
+    return [a for a in mail.to if normalize_email(a) not in unsub]
+
+
+def _notify_subscription_changes(mail, sync: SyncResult, active_count: int) -> None:
+    events = [*sync.unsubscribed, *sync.resubscribed]
+    if not events:
+        return
+    for ev in events:
+        subj, html = build_user_confirmation_html(ev, mail.user)
+        try:
+            send(mail, subj, html, recipients=[ev.email])
+            log.info("已发送订阅状态确认邮件给 %s：%s", ev.email, subj)
+        except Exception:
+            log.warning("发送订阅状态确认邮件给 %s 失败", ev.email, exc_info=True)
+    if mail.admin_email:
+        subj, html = build_admin_notification_html(sync, active_count, len(mail.to))
+        try:
+            send(mail, subj, html, recipients=[mail.admin_email])
+            log.info("已发送订阅变更通知给管理员 %s：%s", mail.admin_email, subj)
+        except Exception:
+            log.warning("发送订阅变更通知给管理员 %s 失败", mail.admin_email, exc_info=True)
+
+
+def _cmd_list_subscribers() -> int:
+    mail = load_mail_settings()
+    store = Store(DB_PATH, scratch=not DB_PATH.exists())
+    try:
+        records = {r["email"]: r for r in store.list_subscriptions()}
+    finally:
+        store.db.close()
+
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for addr in mail.to:
+        norm = normalize_email(addr)
+        if norm and norm not in seen:
+            ordered.append(norm)
+            seen.add(norm)
+    for norm in sorted(records):
+        if norm not in seen:
+            ordered.append(norm)
+            seen.add(norm)
+
+    if not ordered:
+        print("尚未配置任何收件人（请在 .env 中设置 MAIL_TO）。")
+        return 0
+
+    for norm in ordered:
+        row = records.get(norm)
+        in_env = any(normalize_email(a) == norm for a in mail.to)
+        status = "已退订" if (row and row["status"] == "unsubscribed") else "已订阅"
+        scope = "" if in_env else "（不在 MAIL_TO 中）"
+        extra = ""
+        if row:
+            reason = f"，主题：{row['reason']}" if row["reason"] else ""
+            extra = f" | 更新于 {row['updated_at']}（来源：{row['source']}{reason}）"
+        print(f"- {norm}{scope}：{status}{extra}")
+    return 0
+
+
+def _cmd_set_subscription(raw_emails: list[str], status: str) -> int:
+    emails = [item.strip() for item in _split_source_args(raw_emails) if item.strip()]
+    if not emails:
+        log.error("请至少指定一个邮箱地址")
+        return 2
+    invalid = [e for e in emails if "@" not in e or "." not in e.partition("@")[2]]
+    if invalid:
+        log.error("邮箱格式不正确：%s", ", ".join(invalid))
+        return 2
+
+    label = "已退订" if status == "unsubscribed" else "已恢复订阅"
+    store = Store(DB_PATH)
+    try:
+        for addr in emails:
+            changed = store.set_subscription(addr, status, source="cli")
+            norm = normalize_email(addr)
+            suffix = "" if changed else "（原本已是该状态）"
+            print(f"{norm}：{label}{suffix}")
+    finally:
+        store.db.close()
+    return 0
+
+
 def run(args: argparse.Namespace) -> int:
     cfg = load_config()
     mail = load_mail_settings()
@@ -164,9 +265,53 @@ def run(args: argparse.Namespace) -> int:
         if not mail.configured:
             log.error("邮箱还没配置：复制 .env.example 为 .env 并填写")
             return 1
-        send(mail, "招标提醒：测试邮件", "<p>收到这封邮件说明邮箱配置正确。</p>")
-        log.info("测试邮件已发送到 %s", ", ".join(mail.to))
+        active_to = list(mail.to)
+        if DB_PATH.exists():
+            st = Store(DB_PATH, scratch=True)
+            try:
+                active_to = _active_recipients(mail, st)
+            finally:
+                st.db.close()
+        if not active_to:
+            log.warning("所有配置收件人均已取消订阅，跳过测试邮件发送（可用 --list-subscribers 查看、--resubscribe 恢复）")
+            return 0
+        mailto = build_mailto_url(mail.user, UNSUBSCRIBE_SUBJECT, UNSUBSCRIBE_BODY)
+        html = (
+            "<div style=\"font-family:'Microsoft YaHei',sans-serif;font-size:14px;color:#222\">"
+            "<p>收到这封邮件说明邮箱配置正确。</p>"
+            f'<p style="color:#888;font-size:12px">由 tender-alert 自动发送。如需退订，可点击 '
+            f'<a href="{escape(mailto, quote=True)}" style="color:#888">取消订阅</a> 或直接回复「退订」。</p></div>'
+        )
+        sent = send(
+            mail,
+            "招标提醒：测试邮件",
+            html,
+            recipients=active_to,
+            list_unsubscribe=build_list_unsubscribe_header(mail.user),
+        )
+        log.info("测试邮件已发送到 %s", ", ".join(sent))
         return 0
+
+    if getattr(args, "sync_unsubscribe", False):
+        if not mail.imap_configured:
+            log.warning("IMAP 尚未配置或已关闭（IMAP_SYNC=0），跳过退订同步")
+            return 0
+        store = Store(DB_PATH, scratch=args.dry_run)
+        try:
+            sync = sync_imap_subscriptions(mail, store)
+            if sync.error:
+                log.error("退订同步失败：%s", sync.error)
+                return 1
+            active_to = _active_recipients(mail, store)
+            log.info(
+                "退订同步完成：扫描 %d 封，新退订 %d 人，新恢复 %d 人，当前有效 %d/%d",
+                sync.scanned, len(sync.unsubscribed), len(sync.resubscribed), len(active_to), len(mail.to),
+            )
+            if not args.dry_run and mail.configured and (sync.unsubscribed or sync.resubscribed):
+                _notify_subscription_changes(mail, sync, len(active_to))
+            return 0
+        finally:
+            store.db.close()
 
     if not wait_for_network():
         # 网络不通时所有来源都会失败，不应计入各来源的连续失败次数，否则会误发告警
@@ -384,7 +529,7 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
         subject = "招标提醒：数据来源异常"
     else:
         subject = "招标提醒：本次无新保险公告" + (f"（新存档 {total_archived} 条）" if cfg.archive else "")
-    html = build_html(rows, warnings, source_names, report)
+    html = build_html(rows, warnings, source_names, report, unsubscribe_email=mail.user or None)
 
     if args.dry_run or not mail.configured:
         path = write_preview(subject, html)
@@ -392,15 +537,33 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
         log.info("%s，未发送。邮件预览：%s", reason, path)
         return 0
 
+    if not args.record:
+        sync = sync_imap_subscriptions(mail, store)
+        active_to = _active_recipients(mail, store)
+        if sync.unsubscribed or sync.resubscribed:
+            _notify_subscription_changes(mail, sync, len(active_to))
+    else:
+        active_to = _active_recipients(mail, store)
+
+    if not active_to:
+        log.warning("所有配置收件人均已取消订阅，跳过本次发信（可用 --list-subscribers 查看、--resubscribe 恢复）")
+        return 0
+
     try:
-        send(mail, subject, html)
+        sent = send(
+            mail,
+            subject,
+            html,
+            recipients=active_to,
+            list_unsubscribe=build_list_unsubscribe_header(mail.user),
+        )
     except Exception:
         path = write_preview(subject, html)
         log.exception("邮件发送失败，下次运行会重试。邮件预览：%s", path)
         return 1
     store.mark_notified(rows)
     store.mark_alerted([f["source"] for f in failing])
-    log.info("已发送邮件到 %s：%s", ", ".join(mail.to), subject)
+    log.info("已发送邮件到 %s：%s", ", ".join(sent), subject)
     return 0
 
 
@@ -454,6 +617,13 @@ def main() -> int:
             log.exception("导出历史 JSON 失败")
             return 1
 
+    if args.list_subscribers:
+        return _cmd_list_subscribers()
+    if args.unsubscribe:
+        return _cmd_set_subscription(args.unsubscribe, "unsubscribed")
+    if args.resubscribe:
+        return _cmd_set_subscription(args.resubscribe, "subscribed")
+
     need_lock = not args.dry_run and not args.test_mail
     lock_ctx = single_instance_lock(LOCK_PATH) if need_lock else contextlib.nullcontext(True)
     with lock_ctx as acquired:
@@ -467,7 +637,7 @@ def main() -> int:
             # 定时运行时看不到控制台，所有意外错误都要进日志文件
             log.exception("运行失败")
             code = 1
-        if need_lock:
+        if need_lock and not args.sync_unsubscribe:
             update_history_csv()
             update_archive_csv(started)  # 没开存档时本次没有存档变动，什么也不写
         return code

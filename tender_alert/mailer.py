@@ -1,4 +1,5 @@
 from collections.abc import Mapping, Sequence
+import logging
 import smtplib
 from email.header import Header
 from email.mime.text import MIMEText
@@ -8,6 +9,9 @@ from typing import Any
 
 from .config import MailSettings, now_cst
 from .models import KIND_LABELS, PriorInfo, PriorStatus, SourceReport, StoredNotice
+from .unsubscribe import UNSUBSCRIBE_BODY, UNSUBSCRIBE_SUBJECT, build_mailto_url
+
+log = logging.getLogger(__name__)
 
 
 def build_html(
@@ -15,6 +19,8 @@ def build_html(
     warnings: list[str],
     source_names: dict[str, str],
     report: Sequence[SourceReport | Mapping[str, Any]] | None = None,
+    *,
+    unsubscribe_email: str | None = None,
 ) -> str:
     parts = [
         "<div style=\"font-family:'Microsoft YaHei',sans-serif;font-size:14px;color:#222\">",
@@ -60,7 +66,14 @@ def build_html(
         parts.append("<p>本次没有新的上海保险类公告。</p>")
     if report:
         parts.append(_report_html(report))
-    parts.append('<p style="color:#888;font-size:12px">由 tender-alert 自动发送。</p></div>')
+    if unsubscribe_email:
+        mailto = build_mailto_url(unsubscribe_email, UNSUBSCRIBE_SUBJECT, UNSUBSCRIBE_BODY)
+        parts.append(
+            '<p style="color:#888;font-size:12px">由 tender-alert 自动发送。如需退订，可点击 '
+            f'<a href="{escape(mailto, quote=True)}" style="color:#888">取消订阅</a> 或直接回复「退订」。</p></div>'
+        )
+    else:
+        parts.append('<p style="color:#888;font-size:12px">由 tender-alert 自动发送。</p></div>')
     return "\n".join(parts)
 
 
@@ -119,27 +132,54 @@ def _report_html(report: Sequence[SourceReport | Mapping[str, Any]]) -> str:
     return "".join(parts)
 
 
-def send(settings: MailSettings, subject: str, html: str) -> None:
-    """发送邮件。sendmail 成功返回就算发出去了，之后断开连接时的错误一律忽略。
+def send(
+    settings: MailSettings,
+    subject: str,
+    html: str,
+    recipients: Sequence[str] | None = None,
+    *,
+    list_unsubscribe: str | None = None,
+) -> list[str]:
+    """逐人单独发送邮件（收件人互不可见），返回成功送达的地址列表。
 
+    sendmail 成功返回就算发出去了，之后断开连接时的错误一律忽略：
     QQ 邮箱等服务器对 QUIT 的回复不规范，smtplib 会在信已送达后再抛异常；
     如果把它当成发送失败，下次运行就会把同一批公告再发一遍。
     """
-    msg = MIMEText(html, "html", "utf-8")
-    msg["Subject"] = Header(subject, "utf-8")
-    msg["From"] = formataddr(("招标提醒", settings.user))
-    msg["To"] = ", ".join(settings.to)
+    targets = list(recipients) if recipients is not None else list(settings.to)
+    if not targets:
+        return []
     if settings.port == 465:
         server = smtplib.SMTP_SSL(settings.host, settings.port, timeout=30)
     else:
         server = smtplib.SMTP(settings.host, settings.port, timeout=30)
+    sent: list[str] = []
+    failed: list[tuple[str, Exception]] = []
     try:
         if settings.port != 465:
             server.starttls()
         server.login(settings.user, settings.password)
-        server.sendmail(settings.user, settings.to, msg.as_string())
+        for rcpt in targets:
+            msg = MIMEText(html, "html", "utf-8")
+            msg["Subject"] = Header(subject, "utf-8")
+            msg["From"] = formataddr(("招标提醒", settings.user))
+            msg["To"] = rcpt
+            msg["X-Tender-Alert"] = "1"
+            if list_unsubscribe:
+                msg["List-Unsubscribe"] = list_unsubscribe
+            try:
+                server.sendmail(settings.user, [rcpt], msg.as_string())
+                sent.append(rcpt)
+            except Exception as exc:
+                if len(targets) == 1:
+                    raise
+                log.warning("发送邮件给 %s 失败：%s", rcpt, exc)
+                failed.append((rcpt, exc))
     finally:
         try:
             server.quit()
         except (smtplib.SMTPException, OSError):
             server.close()
+    if failed and not sent:
+        raise failed[0][1]
+    return sent

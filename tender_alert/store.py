@@ -56,6 +56,13 @@ CREATE TABLE IF NOT EXISTS source_state (
     source TEXT PRIMARY KEY,
     value  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS subscriptions (
+    email      TEXT PRIMARY KEY,
+    status     TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'cli',
+    reason     TEXT
+);
 """
 
 # 不同网站转载同一条公告时，同一标题的发布日期最多相差几天仍视为同一条
@@ -123,7 +130,7 @@ class Store:
         cutoff = (today_cst() - timedelta(days=90)).isoformat()
         self.db.execute("ATTACH DATABASE ? AS disk", (str(path),))
         try:
-            for tbl in ("notices", "source_health", "source_state"):
+            for tbl in ("notices", "source_health", "source_state", "subscriptions"):
                 if self.db.execute("SELECT 1 FROM disk.sqlite_master WHERE type='table' AND name=?", (tbl,)).fetchone():
                     self.db.execute(f"INSERT INTO main.{tbl} SELECT * FROM disk.{tbl}")
             if self.db.execute("SELECT 1 FROM disk.sqlite_master WHERE type='table' AND name='archive'").fetchone():
@@ -351,3 +358,38 @@ class Store:
             (source, json.dumps(state, ensure_ascii=False)),
         )
         self._commit()
+
+    def set_subscription(
+        self,
+        email: str,
+        status: str,
+        source: str = "cli",
+        reason: str | None = None,
+        updated_at: str | None = None,
+    ) -> bool:
+        """更新收件人订阅状态（subscribed / unsubscribed），状态实际变化时返回 True。"""
+        if status not in ("subscribed", "unsubscribed"):
+            raise ValueError(f"不支持的订阅状态：{status!r}")
+        norm = email.strip().lower()
+        row = self.db.execute("SELECT status FROM subscriptions WHERE email = ?", (norm,)).fetchone()
+        prev = row["status"] if row else "subscribed"
+        ts = updated_at or iso_now_cst()
+        self.db.execute(
+            "INSERT INTO subscriptions (email, status, updated_at, source, reason)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT(email) DO UPDATE SET status = excluded.status,"
+            " updated_at = excluded.updated_at, source = excluded.source, reason = excluded.reason",
+            (norm, status, ts, source, reason),
+        )
+        self._commit()
+        return prev != status
+
+    def unsubscribed_emails(self) -> set[str]:
+        rows = self.db.execute("SELECT email FROM subscriptions WHERE status = 'unsubscribed'").fetchall()
+        return {r["email"] for r in rows}
+
+    def list_subscriptions(self) -> list[sqlite3.Row]:
+        return self.db.execute(
+            "SELECT email, status, updated_at, source, reason FROM subscriptions"
+            " ORDER BY updated_at DESC, email ASC"
+        ).fetchall()
