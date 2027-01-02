@@ -934,7 +934,7 @@ class DailyDigestScheduleTest(unittest.TestCase):
         finally:
             st.db.close()
 
-    def _run_at(self, db_path, dt, notices, *, fail_send=False, quiet_empty=False, dry_run=False, send_mail=False, no_mail=False):
+    def _run_at(self, db_path, dt, notices, *, fail_send=False, quiet_empty=False, dry_run=False, send_mail=False, no_mail=False, retry_digest=False):
         from argparse import Namespace
         from dataclasses import replace
         import tender_alert.__main__ as m
@@ -946,6 +946,7 @@ class DailyDigestScheduleTest(unittest.TestCase):
             dry_run=dry_run, sources=["ccgp"], exclude_sources=None, quiet_empty=quiet_empty,
             days=None, test_mail=False, export_json=False, export_archive=False,
             record=False, verbose=False, sync_unsubscribe=False, send_mail=send_mail, no_mail=no_mail,
+            retry_digest=retry_digest,
         )
 
         class FakeMod:
@@ -970,6 +971,7 @@ class DailyDigestScheduleTest(unittest.TestCase):
             mock.patch.object(m, "load_config", return_value=cfg),
             mock.patch.object(m, "load_mail_settings", return_value=mail),
             mock.patch.object(m, "now_cst", return_value=dt),
+            mock.patch.object(m, "today_cst", return_value=dt.date()),
             mock.patch.object(m, "wait_for_network", return_value=True),
             mock.patch.object(m, "load_source", return_value=FakeMod),
             mock.patch.object(m, "enrich_pending", side_effect=lambda rows, *a: rows) as mock_enrich,
@@ -1055,6 +1057,62 @@ class DailyDigestScheduleTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(s3, [])
             prev.assert_called_once()
+
+    def test_retry_digest_skips_when_morning_succeeded(self):
+        from datetime import datetime
+        import tender_alert.__main__ as m
+        from tender_alert.config import CST
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "t.db"
+            n_a = notice("甲单位保险招标公告", source="ccgp", sid="a", day="2027-01-02")
+            code, s1, _, _ = self._run_at(db, datetime(2027, 1, 2, 10, 0, tzinfo=CST), [n_a])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(s1), 1)
+
+            cfg = m.load_config()
+            from dataclasses import replace
+            cfg = replace(cfg, sources=["ccgp"], daily_send_hour=10)
+            args = m.parse_args.__globals__["argparse"].Namespace(
+                dry_run=False, sources=["ccgp"], exclude_sources=None, quiet_empty=False,
+                days=None, test_mail=False, export_json=False, export_archive=False,
+                record=False, verbose=False, sync_unsubscribe=False, send_mail=False, no_mail=False,
+                retry_digest=True,
+            )
+            with (
+                mock.patch.object(m, "DB_PATH", db),
+                mock.patch.object(m, "load_config", return_value=cfg),
+                mock.patch.object(m, "load_mail_settings", return_value=MailSettings("smtp.example.com", 465, "b@e.com", "p", ["t@e.com"])),
+                mock.patch.object(m, "today_cst", return_value=datetime(2027, 1, 2, 11, 0, tzinfo=CST).date()),
+                mock.patch.object(m, "wait_for_network") as mock_net,
+                mock.patch.object(m, "load_source") as mock_src,
+                mock.patch.object(m, "send") as mock_send,
+            ):
+                self.assertEqual(m.run(args), 0)
+                mock_net.assert_not_called()
+                mock_src.assert_not_called()
+                mock_send.assert_not_called()
+
+    def test_retry_digest_sends_at_eleven_when_morning_failed(self):
+        from datetime import datetime
+        from tender_alert.config import CST
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "t.db"
+            n_a = notice("甲单位保险招标公告", source="ccgp", sid="a", day="2027-01-02")
+            with self.assertLogs("tender_alert", "ERROR"):
+                code, s1, _, _ = self._run_at(db, datetime(2027, 1, 2, 10, 0, tzinfo=CST), [n_a], fail_send=True)
+            self.assertEqual(code, 1)
+            self.assertEqual(s1, [])
+
+            code, s2, _, _ = self._run_at(db, datetime(2027, 1, 2, 11, 0, tzinfo=CST), [], retry_digest=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(len(s2), 1)
+            self.assertIn("甲单位保险招标公告", s2[0][1])
+
+            code, s3, _, _ = self._run_at(db, datetime(2027, 1, 2, 15, 0, tzinfo=CST), [])
+            self.assertEqual(code, 0)
+            self.assertEqual(s3, [])
 
 
 if __name__ == "__main__":

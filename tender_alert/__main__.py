@@ -5,11 +5,13 @@ import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from html import escape
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 from types import ModuleType
 
@@ -78,6 +80,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--quiet-empty", action="store_true", help="本次既无新命中公告也无来源异常告警时，不发空报告邮件（仍写日志与存档）")
     p.add_argument("--no-mail", action="store_true", help="仅抓取并入库，不发送邮件")
     p.add_argument("--send-mail", action="store_true", help="强制本次立即发送邮件（忽略 config.toml 里的 daily_send_hour 每日汇总时段限制）")
+    p.add_argument("--retry-digest", action="store_true", help="配合 11:00 定时补发任务使用：今日汇总尚未成功发送时才执行抓取与补发，已发则直接跳过")
     p.add_argument("--no-stdout", action="store_true", help="日志只写入轮转文件，不再输出到标准输出（适合 cron 定时任务）")
     p.add_argument("--days", type=int, help="临时覆盖 config.toml 里的 lookback_days")
     p.add_argument("--test-mail", action="store_true", help="发一封测试邮件，检查邮箱配置")
@@ -280,6 +283,25 @@ def _mark_digest_done(store: Store, today: date) -> None:
     store.set_state(MAIL_SCHEDULE_STATE_KEY, {"last_digest_date": today.isoformat()})
 
 
+def is_digest_done_today(db_path: Path, today: date) -> bool:
+    """轻量只读检查今日每日汇总是否已发送（不加载全量 archive 表）。"""
+    if not db_path.exists():
+        return False
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        conn.execute("PRAGMA busy_timeout=5000")
+        row = conn.execute("SELECT value FROM source_state WHERE source = ?", (MAIL_SCHEDULE_STATE_KEY,)).fetchone()
+        if not row:
+            return False
+        return json.loads(row[0]).get("last_digest_date") == today.isoformat()
+    except (sqlite3.Error, ValueError, TypeError):
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def run(args: argparse.Namespace) -> int:
     cfg = load_config()
     mail = load_mail_settings()
@@ -288,6 +310,10 @@ def run(args: argparse.Namespace) -> int:
     if getattr(args, "no_mail", False) and getattr(args, "send_mail", False):
         log.error("--no-mail 和 --send-mail 不能同时使用")
         return 2
+
+    if getattr(args, "retry_digest", False) and is_digest_done_today(DB_PATH, today_cst()):
+        log.info("今天（%s）每日汇总已发送，--retry-digest 跳过本次运行", today_cst().isoformat())
+        return 0
 
     if args.test_mail:
         if not mail.configured:
@@ -683,13 +709,14 @@ def main() -> int:
             log.warning("已有另一个 tender-alert 实例正在正式运行，本次跳过避免锁库或重复发信")
             return 0
         started = iso_now_cst()  # 只重新导出这次运行动过的月份
+        skip_csv = args.sync_unsubscribe or (args.retry_digest and is_digest_done_today(DB_PATH, today_cst()))
         try:
             code = run(args)
         except Exception:
             # 定时运行时看不到控制台，所有意外错误都要进日志文件
             log.exception("运行失败")
             code = 1
-        if need_lock and not args.sync_unsubscribe:
+        if need_lock and not skip_csv:
             update_history_csv()
             update_archive_csv(started)  # 没开存档时本次没有存档变动，什么也不写
         return code

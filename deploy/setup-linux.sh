@@ -2,7 +2,7 @@
 # Ubuntu / Debian 云服务器一键初始化脚本（阿里云 ECS / 腾讯云轻量均适用）
 # 用法：
 #   bash deploy/setup-linux.sh                                   # 初始化环境、装依赖与无头 Chromium、跑单元测试
-#   bash deploy/setup-linux.sh --install-cron                    # 同时写入每天 10:00 / 15:00 / 22:00 的 crontab 定时任务
+#   bash deploy/setup-linux.sh --install-cron                    # 同时写入每天 10:00 / 15:00 / 22:00 抓取及 11:00 失败补发 crontab 任务
 #   bash deploy/setup-linux.sh --install-cron --exclude-sources ccgp  # 定时任务排除特定来源（免改 config.toml）
 set -euo pipefail
 
@@ -76,19 +76,21 @@ echo "==> 4. 运行单元测试验证环境"
 TZ=Asia/Shanghai "$PROJECT_DIR/.venv/bin/python" -m unittest discover -s tests
 
 if [[ "$INSTALL_CRON" -eq 1 ]]; then
-  echo "==> 5. 注册每天 10:00、15:00、22:00 的 crontab 定时任务（单次最长 45 分钟）"
+  echo "==> 5. 注册每天 10:00、15:00、22:00 抓取及 11:00 汇总失败补发的 crontab 任务（单次最长 45 分钟）"
   MARKER="# tender-alert-managed"
   RUN_ARGS=""
   if [[ -n "$EXCLUDE_SOURCES" ]]; then
     RUN_ARGS=" --exclude-sources $EXCLUDE_SOURCES"
   fi
   CRON_CMD="0 10,15,22 * * * TZ=Asia/Shanghai /usr/bin/timeout 45m $PROJECT_DIR/run.sh$RUN_ARGS --no-stdout >/dev/null 2>> $PROJECT_DIR/logs/cron.log $MARKER"
+  CRON_RETRY_CMD="0 11 * * * TZ=Asia/Shanghai /usr/bin/timeout 45m $PROJECT_DIR/run.sh$RUN_ARGS --retry-digest --no-stdout >/dev/null 2>> $PROJECT_DIR/logs/cron.log $MARKER"
   mkdir -p "$PROJECT_DIR/logs"
   EXISTING="$(crontab -l 2>/dev/null || true)"
   FILTERED="$(printf '%s\n' "$EXISTING" | grep -v "$MARKER" || true)"
   {
     printf '%s\n' "$FILTERED"
     printf '%s\n' "$CRON_CMD"
+    printf '%s\n' "$CRON_RETRY_CMD"
   } | sed '/^[[:space:]]*$/d' | crontab -
   echo "已写入 crontab："
   crontab -l | grep "$MARKER"

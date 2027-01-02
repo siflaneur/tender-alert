@@ -6,14 +6,15 @@
 #
 # 全量注册：pwsh -File install-task.ps1
 # 仅补 ccgp：pwsh -File install-task.ps1 -Sources ccgp -QuietEmpty -NoWake
-# 查看：Get-ScheduledTask -TaskName TenderAlert
-# 删除：Unregister-ScheduledTask -TaskName TenderAlert -Confirm:$false
+# 查看：Get-ScheduledTask -TaskName TenderAlert,TenderAlertRetry
+# 删除：Unregister-ScheduledTask -TaskName TenderAlert,TenderAlertRetry -Confirm:$false
 
 param(
     [string]$Sources = '',
     [switch]$QuietEmpty,
     [switch]$NoWake,
-    [string[]]$Times = @('10:00', '15:00', '22:00')
+    [string[]]$Times = @('10:00', '15:00', '22:00'),
+    [string]$RetryTime = '11:00'
 )
 
 $pythonw = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
@@ -48,3 +49,12 @@ $desc = if ($Sources) { "上海保险招标提醒（仅 $Sources）" } else { '�
 Register-ScheduledTask -TaskName 'TenderAlert' -Description $desc `
     -Action $action -Trigger $triggers -Settings $settings -Force | Out-Null
 Write-Host "已注册定时任务 TenderAlert：每天 $($Times -join '、') 运行（参数：$argument；唤醒：$(if ($NoWake) { '关闭' } else { '开启' })）"
+
+if ($RetryTime) {
+    $retryArg = "$argument --retry-digest"
+    $retryAction = New-ScheduledTaskAction -Execute $pythonw -Argument $retryArg -WorkingDirectory $PSScriptRoot
+    $retryTrigger = New-ScheduledTaskTrigger -Daily -At $RetryTime
+    Register-ScheduledTask -TaskName 'TenderAlertRetry' -Description "$desc（汇总失败补发）" `
+        -Action $retryAction -Trigger $retryTrigger -Settings $settings -Force | Out-Null
+    Write-Host "已注册补发任务 TenderAlertRetry：每天 $RetryTime 检查补发（参数：$retryArg）"
+}
