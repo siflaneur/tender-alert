@@ -889,5 +889,173 @@ class TypedModelsAndHelpersTest(unittest.TestCase):
         self.assertTrue(state["ok"])
 
 
+class DailyDigestScheduleTest(unittest.TestCase):
+    def test_load_config_parses_daily_send_hour(self):
+        from tender_alert.config import load_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "config.toml"
+            local = Path(tmp) / "config.local.toml"
+            base.write_text(
+                '[filter]\nkeywords = ["保险"]\n[sources]\nenabled = ["zfcg_sh"]\n[mail]\ndaily_send_hour = 10\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(load_config(base, local_path=local).daily_send_hour, 10)
+
+            for raw_val in ("-1", '""', "false"):
+                local.write_text(f"[mail]\ndaily_send_hour = {raw_val}\n", encoding="utf-8")
+                self.assertIsNone(load_config(base, local_path=local).daily_send_hour)
+
+            local.write_text("[mail]\ndaily_send_hour = 25\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(base, local_path=local)
+
+    def test_should_send_mail_boundaries(self):
+        from argparse import Namespace
+        from dataclasses import replace
+        from datetime import datetime
+        from tender_alert.__main__ import MAIL_SCHEDULE_STATE_KEY, should_send_mail
+        from tender_alert.config import CST
+
+        st = Store(Path(":memory:"))
+        try:
+            args = Namespace(no_mail=False, send_mail=False)
+            self.assertTrue(should_send_mail(replace(CFG, daily_send_hour=None), st, args, datetime(2027, 1, 2, 9, 0, tzinfo=CST))[0])
+
+            cfg = replace(CFG, daily_send_hour=10)
+            self.assertFalse(should_send_mail(cfg, st, args, datetime(2027, 1, 2, 9, 59, tzinfo=CST))[0])
+            self.assertTrue(should_send_mail(cfg, st, args, datetime(2027, 1, 2, 10, 0, tzinfo=CST))[0])
+            self.assertFalse(should_send_mail(cfg, st, Namespace(no_mail=True, send_mail=False), datetime(2027, 1, 2, 10, 0, tzinfo=CST))[0])
+
+            st.set_state(MAIL_SCHEDULE_STATE_KEY, {"last_digest_date": "2027-01-02"})
+            self.assertFalse(should_send_mail(cfg, st, args, datetime(2027, 1, 2, 15, 0, tzinfo=CST))[0])
+            self.assertTrue(should_send_mail(cfg, st, Namespace(no_mail=False, send_mail=True), datetime(2027, 1, 2, 15, 0, tzinfo=CST))[0])
+            self.assertTrue(should_send_mail(cfg, st, args, datetime(2027, 1, 3, 10, 0, tzinfo=CST))[0])
+        finally:
+            st.db.close()
+
+    def _run_at(self, db_path, dt, notices, *, fail_send=False, quiet_empty=False, dry_run=False, send_mail=False, no_mail=False):
+        from argparse import Namespace
+        from dataclasses import replace
+        import tender_alert.__main__ as m
+        from tender_alert.unsubscribe import SyncResult
+
+        cfg = replace(CFG, sources=["ccgp"], lookback_days=30, daily_send_hour=10)
+        mail = MailSettings("smtp.example.com", 465, "bot@example.com", "pw", ["to@example.com"])
+        args = Namespace(
+            dry_run=dry_run, sources=["ccgp"], exclude_sources=None, quiet_empty=quiet_empty,
+            days=None, test_mail=False, export_json=False, export_archive=False,
+            record=False, verbose=False, sync_unsubscribe=False, send_mail=send_mail, no_mail=no_mail,
+        )
+
+        class FakeMod:
+            NAME = "中国政府采购网"
+            REGION_SCOPED = True
+            STATEFUL = False
+
+            @staticmethod
+            def fetch(session, c, since):
+                return list(notices)
+
+        sent_calls = []
+
+        def fake_send(settings, subject, html, **kw):
+            if fail_send:
+                raise RuntimeError("smtp down")
+            sent_calls.append((subject, html))
+            return list(kw.get("recipients") or settings.to)
+
+        with (
+            mock.patch.object(m, "DB_PATH", db_path),
+            mock.patch.object(m, "load_config", return_value=cfg),
+            mock.patch.object(m, "load_mail_settings", return_value=mail),
+            mock.patch.object(m, "now_cst", return_value=dt),
+            mock.patch.object(m, "wait_for_network", return_value=True),
+            mock.patch.object(m, "load_source", return_value=FakeMod),
+            mock.patch.object(m, "enrich_pending", side_effect=lambda rows, *a: rows) as mock_enrich,
+            mock.patch.object(m, "sync_imap_subscriptions", return_value=SyncResult()),
+            mock.patch.object(m, "send", side_effect=fake_send),
+            mock.patch.object(m, "write_preview", return_value=Path(db_path).parent / "preview.html") as mock_preview,
+        ):
+            code = m.run(args)
+        return code, sent_calls, mock_enrich, mock_preview
+
+    def test_three_daily_scrapes_send_one_morning_digest(self):
+        from datetime import datetime
+        from tender_alert.config import CST
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "t.db"
+            n_a = notice("甲单位保险招标公告", source="ccgp", sid="a", day="2027-01-02")
+            n_b = notice("乙单位保险招标公告", source="ccgp", sid="b", day="2027-01-02")
+            n_c = notice("丙单位保险招标公告", source="ccgp", sid="c", day="2027-01-02")
+            n_d = notice("丁单位保险招标公告", source="ccgp", sid="d", day="2027-01-03")
+
+            code, s1, e1, _ = self._run_at(db, datetime(2027, 1, 2, 10, 0, tzinfo=CST), [n_a])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(s1), 1)
+            self.assertIn("甲单位保险招标公告", s1[0][1])
+            e1.assert_called_once()
+
+            code, s2, e2, _ = self._run_at(db, datetime(2027, 1, 2, 15, 0, tzinfo=CST), [n_b])
+            self.assertEqual(code, 0)
+            self.assertEqual(s2, [])
+            e2.assert_not_called()
+
+            code, s3, e3, _ = self._run_at(db, datetime(2027, 1, 2, 22, 0, tzinfo=CST), [n_c])
+            self.assertEqual(code, 0)
+            self.assertEqual(s3, [])
+            e3.assert_not_called()
+
+            code, s4, e4, _ = self._run_at(db, datetime(2027, 1, 3, 10, 0, tzinfo=CST), [n_d])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(s4), 1)
+            self.assertEqual(s4[0][0], "上海保险招标提醒：3 条新公告")
+            for title in ("乙单位", "丙单位", "丁单位"):
+                self.assertIn(title, s4[0][1])
+            self.assertNotIn("甲单位", s4[0][1])
+            e4.assert_called_once()
+
+    def test_failed_morning_send_retries_at_afternoon_run(self):
+        from datetime import datetime
+        from tender_alert.config import CST
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "t.db"
+            n_a = notice("甲单位保险招标公告", source="ccgp", sid="a", day="2027-01-02")
+            with self.assertLogs("tender_alert", "ERROR"):
+                code, s1, _, _ = self._run_at(db, datetime(2027, 1, 2, 10, 0, tzinfo=CST), [n_a], fail_send=True)
+            self.assertEqual(code, 1)
+            self.assertEqual(s1, [])
+
+            code, s2, _, _ = self._run_at(db, datetime(2027, 1, 2, 15, 0, tzinfo=CST), [])
+            self.assertEqual(code, 0)
+            self.assertEqual(len(s2), 1)
+
+            code, s3, _, _ = self._run_at(db, datetime(2027, 1, 2, 22, 0, tzinfo=CST), [])
+            self.assertEqual(code, 0)
+            self.assertEqual(s3, [])
+
+    def test_quiet_empty_marks_digest_done_and_dry_run_still_previews(self):
+        from datetime import datetime
+        from tender_alert.config import CST
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "t.db"
+            code, s1, _, _ = self._run_at(db, datetime(2027, 1, 2, 10, 0, tzinfo=CST), [], quiet_empty=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(s1, [])
+
+            n_b = notice("乙单位保险招标公告", source="ccgp", sid="b", day="2027-01-02")
+            code, s2, _, _ = self._run_at(db, datetime(2027, 1, 2, 15, 0, tzinfo=CST), [n_b], quiet_empty=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(s2, [])
+
+            code, s3, _, prev = self._run_at(db, datetime(2027, 1, 2, 16, 0, tzinfo=CST), [], dry_run=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(s3, [])
+            prev.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

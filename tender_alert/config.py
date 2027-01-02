@@ -42,6 +42,7 @@ class Config:
     failure_threshold: int
     archive: bool = False  # 全量存档：抓到的所有上海公告都存下来，不限保险、不限类型
     once_a_day: tuple[str, ...] = ()  # 更新慢的来源：当天抓成功过一次就不再抓
+    daily_send_hour: int | None = None  # 东八区每日汇总发送起始小时（0-23）；None 表示每次运行都发
 
     @property
     def fetch_kinds(self) -> list[str]:
@@ -82,6 +83,17 @@ def load_config(path: Path = ROOT / "config.toml", local_path: Path | None = Non
             else:
                 raw[sec] = val
     flt, src, alert = raw["filter"], raw["sources"], raw.get("alert", {})
+    raw_hour = raw.get("mail", {}).get("daily_send_hour")
+    if raw_hour is None or raw_hour == "" or raw_hour is False:
+        daily_send_hour = None
+    elif isinstance(raw_hour, bool) or not isinstance(raw_hour, int):
+        raise ValueError(f"mail.daily_send_hour 必须是 0–23 的整数或 -1，当前值：{raw_hour!r}")
+    elif raw_hour < 0:
+        daily_send_hour = None
+    elif raw_hour > 23:
+        raise ValueError(f"mail.daily_send_hour 必须在 0–23 之间，当前值：{raw_hour!r}")
+    else:
+        daily_send_hour = raw_hour
     return Config(
         keywords=flt["keywords"],
         exclude=flt.get("exclude", []),
@@ -93,6 +105,7 @@ def load_config(path: Path = ROOT / "config.toml", local_path: Path | None = Non
         failure_threshold=int(alert.get("failure_threshold", 3)),
         archive=bool(raw.get("archive", {}).get("enabled", False)),
         once_a_day=tuple(src.get("once_a_day", [])),
+        daily_send_hour=daily_send_hour,
     )
 
 

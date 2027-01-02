@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import copy
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from html import escape
 import logging
 from logging.handlers import RotatingFileHandler
@@ -48,6 +48,7 @@ LOG_MAX_BYTES = 5 * 1024 * 1024  # 单个日志最多 5MB，自动轮转保留�
 LOG_BACKUP_COUNT = 3
 MAX_PREVIEWS = 20  # previews/ 最多保留最近 20 个网页预览
 FETCH_WORKERS = 5  # 跨域名并发抓取来源的线程池上限
+MAIL_SCHEDULE_STATE_KEY = "_mail_schedule"
 
 
 def setup_logging(verbose: bool, no_stdout: bool = False) -> None:
@@ -75,6 +76,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sources", nargs="+", help="只跑指定来源，空格或逗号分隔，如 zfcg_sh ccgp")
     p.add_argument("--exclude-sources", nargs="+", help="排除指定来源，空格或逗号分隔，如 ccgp（云端可借此免改 config.toml）")
     p.add_argument("--quiet-empty", action="store_true", help="本次既无新命中公告也无来源异常告警时，不发空报告邮件（仍写日志与存档）")
+    p.add_argument("--no-mail", action="store_true", help="仅抓取并入库，不发送邮件")
+    p.add_argument("--send-mail", action="store_true", help="强制本次立即发送邮件（忽略 config.toml 里的 daily_send_hour 每日汇总时段限制）")
     p.add_argument("--no-stdout", action="store_true", help="日志只写入轮转文件，不再输出到标准输出（适合 cron 定时任务）")
     p.add_argument("--days", type=int, help="临时覆盖 config.toml 里的 lookback_days")
     p.add_argument("--test-mail", action="store_true", help="发一封测试邮件，检查邮箱配置")
@@ -255,11 +258,36 @@ def _cmd_set_subscription(raw_emails: list[str], status: str) -> int:
     return 0
 
 
+def should_send_mail(cfg, store: Store, args: argparse.Namespace, run_time: datetime) -> tuple[bool, str | None]:
+    """判定本次运行是否应发送邮件；返回 (是否发送, 跳过原因)。"""
+    if getattr(args, "no_mail", False):
+        return False, "已指定 --no-mail，本次仅抓取入库"
+    if getattr(args, "send_mail", False):
+        return True, None
+    hour = getattr(cfg, "daily_send_hour", None)
+    if hour is None:
+        return True, None
+    today_str = run_time.date().isoformat()
+    if run_time.hour < hour:
+        return False, f"当前为 {run_time:%H:%M}，早于每日汇总发送时间 {hour:02d}:00，本次仅抓取入库"
+    last_sent = store.get_state(MAIL_SCHEDULE_STATE_KEY).get("last_digest_date")
+    if last_sent == today_str:
+        return False, f"今天（{today_str}）已发送过每日汇总邮件，本次仅抓取入库（下次汇总将于次日 {hour:02d}:00 发送）"
+    return True, None
+
+
+def _mark_digest_done(store: Store, today: date) -> None:
+    store.set_state(MAIL_SCHEDULE_STATE_KEY, {"last_digest_date": today.isoformat()})
+
+
 def run(args: argparse.Namespace) -> int:
     cfg = load_config()
     mail = load_mail_settings()
     if args.days is not None:
         cfg.lookback_days = args.days
+    if getattr(args, "no_mail", False) and getattr(args, "send_mail", False):
+        log.error("--no-mail 和 --send-mail 不能同时使用")
+        return 2
 
     if args.test_mail:
         if not mail.configured:
@@ -323,11 +351,12 @@ def run(args: argparse.Namespace) -> int:
         return 2
 
     keys = resolve_sources(cfg.sources, args.sources, getattr(args, "exclude_sources", None))
-    today = today_cst()
+    run_time = now_cst()
+    today = run_time.date()
     since = today - timedelta(days=cfg.lookback_days)
     store = Store(DB_PATH, scratch=args.dry_run)
     try:
-        return _run_with_store(args, cfg, mail, keys, today, since, store)
+        return _run_with_store(args, cfg, mail, keys, today, since, store, run_time=run_time)
     finally:
         store.db.close()
 
@@ -361,7 +390,18 @@ class _FetchOutcome:
     error: Exception | None = None
 
 
-def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today: date, since: date, store: Store) -> int:
+def _run_with_store(
+    args: argparse.Namespace,
+    cfg,
+    mail,
+    keys: list[str],
+    today: date,
+    since: date,
+    store: Store,
+    run_time: datetime | None = None,
+) -> int:
+    run_time = run_time or now_cst()
+    will_send, skip_reason = should_send_mail(cfg, store, args, run_time)
     source_names: dict[str, str] = {}
     report: list[SourceReport] = []  # 每个来源本次的运行情况，附在邮件末尾
     robots = RobotsGuard(ROOT / "data" / "robots_cache.json")  # 所有请求都先过 robots.txt 检查
@@ -501,6 +541,9 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
             ))
 
         rows = [r for r in store.pending(since.isoformat()) if still_matches(r, cfg)]
+        if not args.dry_run and not will_send:
+            log.info("%s（当前待汇总公告 %d 条）", skip_reason, len(rows))
+            return 0
         if rows and not args.record:
             with root_session.fork() as prior_session:
                 rows = [r for r in enrich_pending(rows, cfg, store, prior_session) if still_matches(r, cfg)]
@@ -512,6 +555,12 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
         log.info("没有新的上海保险类公告")
         if not failing and getattr(args, "quiet_empty", False):
             log.info("已启用 --quiet-empty，无新公告且无异常告警，跳过发信")
+            if (
+                not args.dry_run
+                and getattr(cfg, "daily_send_hour", None) is not None
+                and not getattr(args, "send_mail", False)
+            ):
+                _mark_digest_done(store, today)
             return 0
 
     # 邮件里显示来源名称，包括这次没跑但之前存下来的来源（含 orgs:xxx / edu:xxx 子单位）
@@ -534,7 +583,8 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
     if args.dry_run or not mail.configured:
         path = write_preview(subject, html)
         reason = "--dry-run" if args.dry_run else "邮箱未配置"
-        log.info("%s，未发送。邮件预览：%s", reason, path)
+        extra = f"（正式运行此时将跳过发信：{skip_reason}）" if args.dry_run and not will_send else ""
+        log.info("%s，未发送。邮件预览：%s%s", reason, path, extra)
         return 0
 
     if not args.record:
@@ -563,6 +613,8 @@ def _run_with_store(args: argparse.Namespace, cfg, mail, keys: list[str], today:
         return 1
     store.mark_notified(rows)
     store.mark_alerted([f["source"] for f in failing])
+    if getattr(cfg, "daily_send_hour", None) is not None and not getattr(args, "no_mail", False):
+        _mark_digest_done(store, today)
     log.info("已发送邮件到 %s：%s", ", ".join(sent), subject)
     return 0
 
